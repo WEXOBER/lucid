@@ -581,12 +581,108 @@ def import_youtube_takeout(raw_json_text: str, days: int = 30) -> Dict[str, Any]
     }
 
 
+def _normalize_phone(raw: str) -> str:
+    digits = re.sub(r"\D+", "", str(raw or ""))
+    if len(digits) >= 10:
+        return digits[-10:]
+    return digits
+
+
+def _load_macos_contacts_map() -> Dict[str, str]:
+    """Reads macOS Contacts (AddressBook-v22.abcddb) safely via temporary copies to map
+    phone numbers (last 10 digits) and emails to human contact names (e.g. 'Abim').
+    100% local, never modifies original AddressBook files.
+    """
+    home = Path.home()
+    candidates: List[Path] = []
+    ab_root = home / "Library/Application Support/AddressBook"
+    for pat in (
+        str(ab_root / "AddressBook-v22.abcddb"),
+        str(ab_root / "Sources/*/AddressBook-v22.abcddb"),
+    ):
+        for p in glob.glob(pat):
+            path = Path(p)
+            if path.is_file():
+                candidates.append(path)
+
+    contact_map: Dict[str, str] = {}
+    for db_file in candidates:
+        tmp_db, err = _copy_sqlite_to_temp(db_file)
+        if err or not tmp_db:
+            continue
+        try:
+            conn = sqlite3.connect(str(tmp_db))
+            cur = conn.cursor()
+            tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "ZABCDRECORD" not in tables:
+                conn.close()
+                continue
+
+            rec_cols = {r[1] for r in cur.execute("PRAGMA table_info(ZABCDRECORD)").fetchall()}
+            first_c = "ZFIRSTNAME" if "ZFIRSTNAME" in rec_cols else "''"
+            last_c = "ZLASTNAME" if "ZLASTNAME" in rec_cols else "''"
+            nick_c = "ZNICKNAME" if "ZNICKNAME" in rec_cols else "''"
+            org_c = "ZORGANIZATION" if "ZORGANIZATION" in rec_cols else "''"
+
+            names_by_pk: Dict[int, str] = {}
+            for pk, fn, ln, nick, org in cur.execute(
+                f"SELECT Z_PK, {first_c}, {last_c}, {nick_c}, {org_c} FROM ZABCDRECORD"
+            ).fetchall():
+                full = " ".join(x.strip() for x in (fn or "", ln or "") if x and x.strip())
+                label = (nick or "").strip() or full or (org or "").strip()
+                if label:
+                    names_by_pk[int(pk)] = label
+
+            if "ZABCDPHONENUMBER" in tables:
+                for owner, num in cur.execute("SELECT ZOWNER, ZFULLNUMBER FROM ZABCDPHONENUMBER").fetchall():
+                    if owner in names_by_pk and num:
+                        norm = _normalize_phone(num)
+                        if len(norm) >= 7:
+                            contact_map[norm] = names_by_pk[owner]
+
+            if "ZABCDEMAILADDRESS" in tables:
+                for owner, addr in cur.execute("SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS").fetchall():
+                    if owner in names_by_pk and addr:
+                        contact_map[str(addr).strip().lower()] = names_by_pk[owner]
+            conn.close()
+        except Exception:
+            pass
+        finally:
+            shutil.rmtree(tmp_db.parent, ignore_errors=True)
+    return contact_map
+
+
+def _resolve_contact_name(raw_addr: Any, zname: Any, contacts_map: Dict[str, str]) -> str:
+    if zname and str(zname).strip():
+        return str(zname).strip()
+    if raw_addr is None:
+        return ""
+    if isinstance(raw_addr, bytes):
+        addr_str = raw_addr.decode("utf-8", errors="ignore").strip()
+    else:
+        addr_str = str(raw_addr).strip()
+    if not addr_str:
+        return ""
+    low = addr_str.lower()
+    if low in contacts_map:
+        return contacts_map[low]
+    norm = _normalize_phone(addr_str)
+    if norm and norm in contacts_map:
+        return contacts_map[norm]
+    # Also try last 9 digits for international/local prefix variations
+    if len(norm) >= 9:
+        for k, v in contacts_map.items():
+            if k.endswith(norm[-9:]):
+                return v
+    return ""
+
+
 def import_facetime_call_history(
     days: int = 30,
     db_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Reads exact FaceTime & Phone/CallKit call durations directly from macOS CallHistory.storedata!
-    Gives 100% accurate start time and duration down to the second (even for background & iPhone-synced calls).
+    """Reads exact FaceTime, Phone & WhatsApp/CallKit call durations + resolved macOS Contact Names
+    directly from macOS CallHistory.storedata + AddressBook!
     """
     days = max(1, min(180, int(days)))
     src_path = db_path if db_path is not None else get_callhistory_path()
@@ -604,6 +700,7 @@ def import_facetime_call_history(
     if err or not tmp_db:
         return {"ok": False, "error": err or "CallHistory.storedata açılamadı."}
 
+    contacts_map = _load_macos_contacts_map()
     now = datetime.now()
     cutoff_dt = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
     min_day = cutoff_dt.date().isoformat()
@@ -615,6 +712,7 @@ def import_facetime_call_history(
     try:
         conn = sqlite3.connect(str(tmp_db))
         cur = conn.cursor()
+        tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         cols = {r[1] for r in cur.execute("PRAGMA table_info(ZCALLRECORD)").fetchall()}
         if "ZDATE" not in cols or "ZDURATION" not in cols:
             conn.close()
@@ -623,11 +721,42 @@ def import_facetime_call_history(
         prov_col = "ZSERVICE_PROVIDER" if "ZSERVICE_PROVIDER" in cols else "''"
         type_col = "ZCALLTYPE" if "ZCALLTYPE" in cols else "0"
         orig_col = "ZORIGINATED" if "ZORIGINATED" in cols else "0"
-        ans_col = "ZANSWERED" if "ZANSWERED" in cols else "1"
+        addr_col = "ZADDRESS" if "ZADDRESS" in cols else "''"
+        name_col = "ZNAME" if "ZNAME" in cols else "''"
+        pk_col = "Z_PK" if "Z_PK" in cols else "0"
+
+        # On newer macOS, remote participant handles may also live in ZHANDLE join table
+        handles_by_call: Dict[int, List[str]] = {}
+        if "ZHANDLE" in tables:
+            handle_ent = None
+            if "Z_PRIMARYKEY" in tables:
+                try:
+                    for ent_id, ent_name in cur.execute("SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY").fetchall():
+                        if str(ent_name or "").lower() == "handle":
+                            handle_ent = int(ent_id)
+                except Exception:
+                    pass
+            join_tables = [t for t in tables if "REMOTEPARTICIPANTHANDLES" in t.upper()]
+            for jt in join_tables:
+                try:
+                    jcols = [r[1] for r in cur.execute(f"PRAGMA table_info({jt})").fetchall()]
+                    if len(jcols) >= 2:
+                        c_col, h_col = jcols[0], jcols[1]
+                        if handle_ent is not None:
+                            h_prefix = f"Z_{handle_ent}"
+                            if jcols[0].startswith(h_prefix) and not jcols[1].startswith(h_prefix):
+                                h_col, c_col = jcols[0], jcols[1]
+                        for cid, hval in cur.execute(
+                            f"SELECT j.{c_col}, h.ZVALUE FROM {jt} j JOIN ZHANDLE h ON j.{h_col} = h.Z_PK"
+                        ).fetchall():
+                            if hval:
+                                handles_by_call.setdefault(int(cid), []).append(str(hval))
+                except Exception:
+                    pass
 
         rows = cur.execute(
             f"""
-            SELECT ZDATE, ZDURATION, {prov_col}, {type_col}, {orig_col}, {ans_col}
+            SELECT {pk_col}, ZDATE, ZDURATION, {prov_col}, {type_col}, {orig_col}, {addr_col}, {name_col}
             FROM ZCALLRECORD
             WHERE ZDATE >= ? AND ZDURATION >= 10
             ORDER BY ZDATE ASC
@@ -636,7 +765,7 @@ def import_facetime_call_history(
         ).fetchall()
         conn.close()
 
-        for zdate, zdur, provider, call_type, originated, answered in rows:
+        for zpk, zdate, zdur, provider, call_type, originated, zaddr, zname in rows:
             if zdate is None or zdur is None:
                 continue
             dur = int(round(float(zdur)))
@@ -650,30 +779,39 @@ def import_facetime_call_history(
             day_str = dt.date().isoformat()
             days_touched.add(day_str)
 
+            # Resolve contact name from ZNAME, ZADDRESS, or ZHANDLE join table
+            contact_name = _resolve_contact_name(zaddr, zname, contacts_map)
+            if not contact_name and int(zpk or 0) in handles_by_call:
+                for hv in handles_by_call[int(zpk)]:
+                    contact_name = _resolve_contact_name(hv, "", contacts_map)
+                    if contact_name:
+                        break
+            who_suffix = f" — {contact_name}" if contact_name else ""
+
             prov_low = str(provider or "").lower()
             ctype = int(call_type or 0)
             direction = "Giden" if int(originated or 0) == 1 else "Gelen"
 
             if "whatsapp" in prov_low:
                 app_name = "WhatsApp"
-                title = f"WhatsApp Görüşmesi ({direction})"
+                title = f"WhatsApp Görüşmesi{who_suffix} ({direction})"
             elif "telephony" in prov_low or ctype == 1:
-                app_name = "FaceTime"
-                title = f"Telefon Görüşmesi ({direction})"
+                app_name = "Telefon"
+                title = f"Telefon Görüşmesi{who_suffix} ({direction})"
             elif "facetime" in prov_low or ctype in (8, 16):
                 app_name = "FaceTime"
                 kind_str = "Görüntülü" if (ctype & 8) else ("Sesli" if (ctype & 16) else "")
-                title = f"FaceTime {kind_str} Görüşme ({direction})".replace("  ", " ")
+                title = f"FaceTime {kind_str}{who_suffix} ({direction})".replace("  ", " ")
             else:
-                app_name = "FaceTime"
-                title = f"Arama / Görüşme ({direction})"
+                app_name = "Telefon"
+                title = f"Görüşme{who_suffix} ({direction})"
 
             events.append(
                 {
                     "timestamp": dt.isoformat(timespec="seconds"),
                     "day": day_str,
                     "app_name": app_name,
-                    "window_title": title,
+                    "window_title": title[:200],
                     "url": "",
                     "domain": "",
                     "page_title": "",
@@ -696,4 +834,5 @@ def import_facetime_call_history(
         "events_imported": inserted,
         "days_count": len(days_touched),
         "days": sorted(days_touched, reverse=True),
+        "contacts_loaded": len(contacts_map),
     }

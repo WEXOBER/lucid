@@ -30,8 +30,10 @@ DEFAULT_PRIVACY_DOMAINS = [
 ]
 
 DEFAULT_SETTINGS = {
+    "user_name": "",
     "poll_interval_sec": "5",
     "idle_threshold_sec": "120",
+    "daily_focus_target_minutes": "240",
     "collector_paused": "false",
     "ai_provider": "none",  # none | gemini | openai
     "ai_api_key": "",
@@ -126,6 +128,29 @@ def init_db() -> None:
                 UNIQUE(source_id, target_id)
             );
 
+            CREATE TABLE IF NOT EXISTS dot_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                start_hhmm TEXT DEFAULT '',
+                end_hhmm TEXT DEFAULT '',
+                duration_seconds INTEGER DEFAULT 0,
+                title TEXT NOT NULL,
+                source TEXT DEFAULT '',
+                url TEXT DEFAULT '',
+                thumbnail_url TEXT DEFAULT '',
+                FOREIGN KEY(dot_id) REFERENCES dots(id) ON DELETE CASCADE,
+                UNIQUE(dot_id, day, start_hhmm, title)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_dot_logs_dot ON dot_logs(dot_id, day);
+
+            CREATE TABLE IF NOT EXISTS graph_sync_days (
+                day TEXT PRIMARY KEY,
+                event_count INTEGER DEFAULT 0,
+                synced_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS daily_reflections (
                 day TEXT PRIMARY KEY,
                 intention TEXT DEFAULT '',
@@ -133,6 +158,28 @@ def init_db() -> None:
                 ai_analysis TEXT DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS daily_plans (
+                day TEXT PRIMARY KEY,
+                target_minutes INTEGER NOT NULL,
+                focus_theme TEXT DEFAULT '',
+                reward_note TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS daily_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day TEXT NOT NULL,
+                title TEXT NOT NULL,
+                category TEXT DEFAULT 'study',
+                target_minutes INTEGER DEFAULT 0,
+                completed INTEGER DEFAULT 0,
+                priority TEXT DEFAULT 'normal',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_daily_tasks_day ON daily_tasks(day);
 
             CREATE TABLE IF NOT EXISTS topic_overrides (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,6 +214,11 @@ def init_db() -> None:
             conn.execute("ALTER TABLE events ADD COLUMN source TEXT DEFAULT 'live'")
         if "bg_call_app" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN bg_call_app TEXT DEFAULT ''")
+        dot_cols = [r["name"] for r in conn.execute("PRAGMA table_info(dots)").fetchall()]
+        if "recall_question" not in dot_cols:
+            conn.execute("ALTER TABLE dots ADD COLUMN recall_question TEXT DEFAULT ''")
+        if "recall_mastered" not in dot_cols:
+            conn.execute("ALTER TABLE dots ADD COLUMN recall_mastered INTEGER DEFAULT 0")
     conn.close()
 
 
@@ -392,14 +444,16 @@ def create_dot(payload: Dict[str, Any]) -> Dict[str, Any]:
         cur = conn.execute(
             """
             INSERT INTO dots (
-                title, summary, recall_note, source_url, source_app, source_type,
+                title, summary, recall_note, recall_question, recall_mastered, source_url, source_app, source_type,
                 tags, day, duration_seconds, candidate_key, created_at, updated_at, is_demo
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload["title"].strip(),
                 payload.get("summary", "").strip(),
                 payload.get("recall_note", "").strip(),
+                payload.get("recall_question", "").strip(),
+                int(payload.get("recall_mastered", 0)),
                 payload.get("source_url", "").strip(),
                 payload.get("source_app", "").strip(),
                 payload.get("source_type", "note"),
@@ -500,13 +554,15 @@ def update_dot(dot_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]
         conn.execute(
             """
             UPDATE dots
-            SET title = ?, summary = ?, recall_note = ?, tags = ?, source_type = ?, updated_at = ?
+            SET title = ?, summary = ?, recall_note = ?, recall_question = ?, recall_mastered = ?, tags = ?, source_type = ?, updated_at = ?
             WHERE id = ?
             """,
             (
                 payload.get("title", existing["title"]).strip(),
                 payload.get("summary", existing["summary"]).strip(),
                 payload.get("recall_note", existing["recall_note"]).strip(),
+                payload.get("recall_question", existing.get("recall_question", "")).strip(),
+                int(payload.get("recall_mastered", existing.get("recall_mastered", 0))),
                 json.dumps(tags, ensure_ascii=False),
                 payload.get("source_type", existing["source_type"]),
                 now,
@@ -520,10 +576,95 @@ def update_dot(dot_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]
 def delete_dot(dot_id: int) -> bool:
     conn = get_connection()
     with conn:
+        conn.execute("DELETE FROM dot_logs WHERE dot_id = ?", (dot_id,))
+        conn.execute("DELETE FROM dot_links WHERE source_id = ? OR target_id = ?", (dot_id, dot_id))
         cur = conn.execute("DELETE FROM dots WHERE id = ?", (dot_id,))
         deleted = cur.rowcount > 0
     conn.close()
     return deleted
+
+
+def add_dot_logs(dot_id: int, logs: List[Dict[str, Any]]) -> int:
+    if not logs:
+        return 0
+    conn = get_connection()
+    inserted = 0
+    with conn:
+        for lg in logs:
+            title = str(lg.get("title") or "").strip()[:220]
+            day = str(lg.get("day") or "").strip()
+            if not title or not day:
+                continue
+            start_hhmm = str(lg.get("start_hhmm") or "").strip()[:10]
+            end_hhmm = str(lg.get("end_hhmm") or "").strip()[:10]
+            dur = max(0, int(lg.get("duration_seconds") or 0))
+            source = str(lg.get("source") or "").strip()[:80]
+            url = str(lg.get("url") or "").strip()[:400]
+            thumb = str(lg.get("thumbnail_url") or "").strip()[:300]
+            conn.execute(
+                """
+                INSERT INTO dot_logs (dot_id, day, start_hhmm, end_hhmm, duration_seconds, title, source, url, thumbnail_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(dot_id, day, start_hhmm, title) DO UPDATE SET
+                    end_hhmm = CASE WHEN excluded.duration_seconds >= dot_logs.duration_seconds THEN excluded.end_hhmm ELSE dot_logs.end_hhmm END,
+                    duration_seconds = MAX(dot_logs.duration_seconds, excluded.duration_seconds),
+                    url = CASE WHEN excluded.url != '' THEN excluded.url ELSE dot_logs.url END,
+                    thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE dot_logs.thumbnail_url END
+                """,
+                (dot_id, day, start_hhmm, end_hhmm, dur, title, source, url, thumb),
+            )
+            inserted += 1
+    conn.close()
+    return inserted
+
+
+def get_all_dot_logs_map() -> Dict[int, List[Dict[str, Any]]]:
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT * FROM dot_logs ORDER BY day DESC, start_hhmm ASC"
+    ).fetchall()
+    conn.close()
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    for r in rows:
+        d = dict(r)
+        out.setdefault(int(d["dot_id"]), []).append(d)
+    return out
+
+
+def mark_graph_day_synced(day_str: str, event_count: int) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    conn = get_connection()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO graph_sync_days (day, event_count, synced_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET event_count=excluded.event_count, synced_at=excluded.synced_at
+            """,
+            (day_str, int(event_count), now),
+        )
+    conn.close()
+
+
+def get_graph_sync_days() -> Dict[str, Dict[str, Any]]:
+    conn = get_connection()
+    rows = conn.execute("SELECT day, event_count, synced_at FROM graph_sync_days").fetchall()
+    conn.close()
+    return {r["day"]: dict(r) for r in rows}
+
+
+def clear_graph_sync_days() -> None:
+    conn = get_connection()
+    with conn:
+        conn.execute("DELETE FROM graph_sync_days")
+    conn.close()
+
+
+def get_day_event_count(day_str: str) -> int:
+    conn = get_connection()
+    row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE day = ?", (day_str,)).fetchone()
+    conn.close()
+    return int(row["c"]) if row else 0
 
 
 def create_dot_link(source_id: int, target_id: int, reason: str = "", link_type: str = "manual") -> bool:
@@ -559,11 +700,37 @@ def delete_dot_link(source_id: int, target_id: int) -> bool:
 
 def get_graph_data() -> Dict[str, Any]:
     dots = list_dots()
+    logs_map = get_all_dot_logs_map()
     conn = get_connection()
     explicit_links = [
         dict(r) for r in conn.execute("SELECT * FROM dot_links").fetchall()
     ]
     conn.close()
+
+    # Enrich each Dot with exact per-day consumption breakdown & total duration
+    for d in dots:
+        d_logs = logs_map.get(int(d["id"]), [])
+        by_day: Dict[str, Dict[str, Any]] = {}
+        total_sec = 0
+        for lg in d_logs:
+            day_k = lg["day"]
+            sec = int(lg.get("duration_seconds") or 0)
+            total_sec += sec
+            grp = by_day.setdefault(
+                day_k,
+                {"day": day_k, "total_seconds": 0, "log_count": 0, "logs": []},
+            )
+            grp["total_seconds"] += sec
+            grp["log_count"] += 1
+            grp["logs"].append(lg)
+
+        day_breakdown = sorted(by_day.values(), key=lambda x: x["day"], reverse=True)
+        d["logs"] = d_logs
+        d["day_breakdown"] = day_breakdown
+        d["total_seconds"] = total_sec if total_sec > 0 else int(d.get("duration_seconds") or 0)
+        d["days_count"] = len(day_breakdown) if day_breakdown else (1 if d.get("day") else 0)
+        d["log_count"] = len(d_logs)
+        d["last_day"] = day_breakdown[0]["day"] if day_breakdown else (d.get("day") or "")
 
     links: List[Dict[str, Any]] = []
     seen_pairs = set()
@@ -655,6 +822,186 @@ def save_reflection(
         )
     conn.close()
     return get_reflection(day_str)
+
+
+# ---------- Daily Focus Plan & Tasks (Glass Bottle Goal) ----------
+def get_daily_plan(day_str: str) -> Dict[str, Any]:
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM daily_plans WHERE day = ?", (day_str,)).fetchone()
+    conn.close()
+    if row:
+        return dict(row)
+    settings = get_all_settings()
+    try:
+        default_min = max(30, min(720, int(settings.get("daily_focus_target_minutes", 240))))
+    except Exception:
+        default_min = 240
+    return {
+        "day": day_str,
+        "target_minutes": default_min,
+        "focus_theme": "",
+        "reward_note": "",
+        "updated_at": "",
+    }
+
+
+def save_daily_plan(
+    day_str: str,
+    target_minutes: Optional[int] = None,
+    focus_theme: Optional[str] = None,
+    reward_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    existing = get_daily_plan(day_str)
+    now = datetime.now().isoformat(timespec="seconds")
+    new_target = existing["target_minutes"] if target_minutes is None else max(30, min(720, int(target_minutes)))
+    new_theme = existing["focus_theme"] if focus_theme is None else str(focus_theme).strip()[:300]
+    new_reward = existing["reward_note"] if reward_note is None else str(reward_note).strip()[:240]
+
+    conn = get_connection()
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO daily_plans (day, target_minutes, focus_theme, reward_note, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(day) DO UPDATE SET
+                target_minutes=excluded.target_minutes,
+                focus_theme=excluded.focus_theme,
+                reward_note=excluded.reward_note,
+                updated_at=excluded.updated_at
+            """,
+            (day_str, new_target, new_theme, new_reward, now),
+        )
+    conn.close()
+    if target_minutes is not None:
+        update_settings({"daily_focus_target_minutes": str(new_target)})
+    return get_daily_plan(day_str)
+
+
+def list_tasks(day_str: str) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    rows = conn.execute(
+        """
+        SELECT * FROM daily_tasks
+        WHERE day = ?
+        ORDER BY completed ASC, CASE WHEN priority = 'high' THEN 0 ELSE 1 END ASC, id ASC
+        """,
+        (day_str,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def create_task(
+    day_str: str,
+    title: str,
+    category: str = "study",
+    target_minutes: int = 0,
+    priority: str = "normal",
+) -> Dict[str, Any]:
+    now = datetime.now().isoformat(timespec="seconds")
+    clean_title = str(title or "").strip()[:220]
+    clean_cat = str(category or "study").strip()[:30]
+    clean_prio = "high" if str(priority).lower() == "high" else "normal"
+    mins = max(0, min(600, int(target_minutes or 0)))
+    conn = get_connection()
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT INTO daily_tasks (day, title, category, target_minutes, completed, priority, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (day_str, clean_title, clean_cat, mins, clean_prio, now, now),
+        )
+        tid = int(cur.lastrowid or 0)
+        row = conn.execute("SELECT * FROM daily_tasks WHERE id = ?", (tid,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def update_task(task_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM daily_tasks WHERE id = ?", (task_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    ex = dict(row)
+    now = datetime.now().isoformat(timespec="seconds")
+    new_title = str(payload.get("title", ex["title"])).strip()[:220] or ex["title"]
+    new_cat = str(payload.get("category", ex["category"])).strip()[:30] or ex["category"]
+    new_mins = max(0, min(600, int(payload.get("target_minutes", ex["target_minutes"]) or 0)))
+    new_comp = 1 if payload.get("completed", ex["completed"]) else 0
+    new_prio = "high" if str(payload.get("priority", ex["priority"])).lower() == "high" else "normal"
+    with conn:
+        conn.execute(
+            """
+            UPDATE daily_tasks
+            SET title = ?, category = ?, target_minutes = ?, completed = ?, priority = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_title, new_cat, new_mins, new_comp, new_prio, now, task_id),
+        )
+        updated = conn.execute("SELECT * FROM daily_tasks WHERE id = ?", (task_id,)).fetchone()
+    conn.close()
+    return dict(updated) if updated else None
+
+
+def delete_task(task_id: int) -> bool:
+    conn = get_connection()
+    with conn:
+        cur = conn.execute("DELETE FROM daily_tasks WHERE id = ?", (task_id,))
+        ok = cur.rowcount > 0
+    conn.close()
+    return ok
+
+
+def count_prev_unfinished_tasks(day_str: str) -> int:
+    conn = get_connection()
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM daily_tasks
+        WHERE day < ? AND completed = 0
+          AND day = (SELECT MAX(day) FROM daily_tasks WHERE day < ? AND completed = 0)
+        """,
+        (day_str, day_str),
+    ).fetchone()
+    conn.close()
+    return int(row["c"]) if row else 0
+
+
+def carry_over_unfinished_tasks(target_day: str) -> int:
+    conn = get_connection()
+    prev_day_row = conn.execute(
+        "SELECT MAX(day) AS d FROM daily_tasks WHERE day < ? AND completed = 0",
+        (target_day,),
+    ).fetchone()
+    if not prev_day_row or not prev_day_row["d"]:
+        conn.close()
+        return 0
+    prev_day = prev_day_row["d"]
+    prev_tasks = conn.execute(
+        "SELECT * FROM daily_tasks WHERE day = ? AND completed = 0",
+        (prev_day,),
+    ).fetchall()
+    existing_titles = {
+        r["title"].strip().lower()
+        for r in conn.execute("SELECT title FROM daily_tasks WHERE day = ?", (target_day,)).fetchall()
+    }
+    now = datetime.now().isoformat(timespec="seconds")
+    copied = 0
+    with conn:
+        for t in prev_tasks:
+            if t["title"].strip().lower() in existing_titles:
+                continue
+            conn.execute(
+                """
+                INSERT INTO daily_tasks (day, title, category, target_minutes, completed, priority, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (target_day, t["title"], t["category"], t["target_minutes"], t["priority"], now, now),
+            )
+            copied += 1
+    conn.close()
+    return copied
 
 
 def clear_demo_data() -> Dict[str, int]:

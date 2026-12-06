@@ -90,13 +90,38 @@
     state.currentView = viewName;
     $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
-    if (viewName === "graph") {
+    if (viewName === "plan") {
+      loadPlan(state.selectedDay);
+    } else if (viewName === "graph") {
       loadGraph().then(() => {
-        graphEngine.resize();
-        graphEngine.start();
+        requestAnimationFrame(() => {
+          graphEngine.resize();
+          graphEngine.fitToView();
+          graphEngine.start();
+        });
       });
     } else if (viewName === "settings") {
       loadSettings();
+    }
+  }
+
+  let _lastGraphSyncedDays = -1;
+  let _lastDotsCount = -1;
+
+  function renderGraphSyncPill(gs) {
+    const dot = $("#graphSyncDot");
+    const txt = $("#graphSyncText");
+    if (!dot || !txt || !gs) return;
+    dot.className = "status-dot";
+    if (gs.running) {
+      dot.classList.add("syncing");
+      txt.textContent = gs.message || "Otomatik örülüyor...";
+    } else if (gs.last_error) {
+      dot.classList.add("paused");
+      txt.textContent = gs.message || "Yeniden denenecek";
+    } else {
+      dot.classList.add("live");
+      txt.textContent = gs.message || "Otomatik güncel";
     }
   }
 
@@ -110,8 +135,23 @@
       }
       renderDayPicker();
 
-      $("#dotsCountBadge").textContent = String(st.dots_count ?? 0);
+      const dotsCount = st.dots_count ?? 0;
+      $("#dotsCountBadge").textContent = String(dotsCount);
       $("#demoBanner").classList.toggle("hidden", !st.has_demo_data);
+
+      // Update living Second Brain auto-sync indicator & live-refresh graph when new days land
+      if (st.graph_sync) {
+        renderGraphSyncPill(st.graph_sync);
+        const syncedDays = st.graph_sync.synced_days ?? 0;
+        if (
+          state.currentView === "graph" &&
+          (_lastGraphSyncedDays !== -1 && (syncedDays !== _lastGraphSyncedDays || dotsCount !== _lastDotsCount))
+        ) {
+          loadGraph(false);
+        }
+        _lastGraphSyncedDays = syncedDays;
+      }
+      _lastDotsCount = dotsCount;
 
       const c = st.collector || {};
       const dot = $("#collectorDot");
@@ -186,7 +226,7 @@
     const data = await api(`/api/day?date=${encodeURIComponent(state.selectedDay)}`);
     state.dayData = data;
     renderTimelineView(data);
-    renderRecallView(data);
+    loadPlan(state.selectedDay).catch(() => {});
     if (refreshWeek && state.scheduleLayout === "calendar") {
       await loadWeek(state.selectedDay);
     }
@@ -230,7 +270,7 @@
       ? `· Haftalık toplam: ${fmtDuration(week.week_total_seconds)}`
       : "";
 
-    const PX_PER_HOUR = 54;
+    const PX_PER_HOUR = 64;
     const prevScroll = wrap.querySelector(".gcal-body-scroll")?.scrollTop;
 
     const headCols = week.days
@@ -369,17 +409,61 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
+  function renderNarrativeMarkdown(mdText) {
+    const raw = String(mdText || "").trim();
+    if (!raw) return `<p class="muted">Bu gün için henüz kayıtlı aktivite yok.</p>`;
+
+    const formatInline = (line) => {
+      let safe = esc(line);
+      // Highlight bold time stamps like **12:48–14:20 (1 sa 32 dk):**
+      safe = safe.replace(
+        /\*\*(\d{1,2}:\d{2}\s*[–\-]\s*\d{1,2}:\d{2}[^*]*?)\*\*/g,
+        '<strong class="md-time">$1</strong>'
+      );
+      safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/`([^`]+)`/g, "<code>$1</code>");
+      return safe;
+    };
+
+    const lines = raw.split(/\r?\n/);
+    const html = [];
+    let inList = false;
+
+    const closeList = () => {
+      if (inList) {
+        html.push("</ul>");
+        inList = false;
+      }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(trimmed)) {
+        closeList();
+        const headingText = trimmed.replace(/^#{1,4}\s+/, "");
+        html.push(`<h3 class="md-heading">${formatInline(headingText)}</h3>`);
+      } else if (/^([-*•])\s+/.test(trimmed)) {
+        if (!inList) {
+          html.push('<ul class="md-list">');
+          inList = true;
+        }
+        const itemText = trimmed.replace(/^([-*•])\s+/, "");
+        html.push(`<li>${formatInline(itemText)}</li>`);
+      } else {
+        closeList();
+        html.push(`<p class="md-para">${formatInline(trimmed)}</p>`);
+      }
+    }
+    closeList();
+    return html.join("");
+  }
+
   function renderTimelineView(data) {
     const s = data.summary || {};
-
-    // Pending recall badge
-    const badge = $("#recallBadge");
-    if (s.pending_recall_count > 0) {
-      badge.textContent = String(s.pending_recall_count);
-      badge.classList.remove("hidden");
-    } else {
-      badge.classList.add("hidden");
-    }
 
     // 1. FIRST-GLANCE DAILY STORY HERO CARD
     const story = data.day_story || {};
@@ -401,7 +485,9 @@
       heroAiBtn.textContent = story.is_ai ? "✓ AI Özeti · Yenile" : "✨ AI ile Günü Özetle";
     }
 
-    $("#storyNarrative").textContent = story.narrative || "Bu gün için henüz kayıtlı aktivite yok.";
+    $("#storyNarrative").innerHTML = renderNarrativeMarkdown(
+      story.narrative || "Bu gün için henüz kayıtlı aktivite yok."
+    );
 
     // Offline gap chips
     const gaps = story.offline_gaps || [];
@@ -415,56 +501,140 @@
       offlineRow.classList.add("hidden");
     }
 
-    // Content-first Attention Topics cards ("Neye ne kadar vakit harcadın?")
+    // Content-first Interactive Donut/Pie Chart + Attention Topics list
     const topics = story.attention_topics || [];
     const topicsEl = $("#attentionTopicsList");
-    const maxTopicSec = Math.max(60, ...topics.map((t) => t.seconds || 0));
-    if (topics.length === 0) {
-      topicsEl.innerHTML = `<div class="muted small">Gün içinde aktivite biriktikçe burada içerik bazlı konu özetleri görünecek.</div>`;
+    const pieSvg = $("#attentionPieSvg");
+    const pieCenterVal = $("#pieCenterVal");
+    const pieCenterLbl = $("#pieCenterLbl");
+    const defaultCenterVal = fmtDuration(story.total_screen_seconds || s.active_seconds || 0);
+    const defaultCenterLbl = "Bilgisayar Süresi";
+
+    const PIE_FALLBACK_PALETTE = ["#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#ff375f", "#64d2ff", "#ffd60a", "#ff453a"];
+    const usedCols = new Set();
+    const coloredTopics = topics.map((t, i) => {
+      let col = t.color || PIE_FALLBACK_PALETTE[i % PIE_FALLBACK_PALETTE.length];
+      if (usedCols.has(col)) {
+        col = PIE_FALLBACK_PALETTE.find((p) => !usedCols.has(p)) || PIE_FALLBACK_PALETTE[i % PIE_FALLBACK_PALETTE.length];
+      }
+      usedCols.add(col);
+      return { ...t, displayColor: col };
+    });
+
+    const openTopicDrilldown = (t) => {
+      const blocks = data.timeline?.topic_blocks || [];
+      const match =
+        (t.block_key && blocks.find((b) => b.block_key === t.block_key)) ||
+        blocks.find((b) => b.topic_id === t.category) ||
+        blocks[0];
+      if (match) {
+        state.highlightedTrackId = "__story__";
+        const summaryPart = match.summary ? `${match.summary} · ` : "";
+        openDrilldown({
+          title: match.label,
+          subtitle: `${summaryPart}${match.start_hhmm} – ${match.end_hhmm} · ${match.clip_count} içerik · Toplam ${fmtDuration(match.active_seconds)}`,
+          clips: match.clips,
+          trackColor: match.color,
+          topicBlockKey: match.block_key,
+        });
+        $("#drilldownPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+
+    if (coloredTopics.length === 0) {
+      pieSvg.innerHTML = `<circle cx="110" cy="110" r="80" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="34" />`;
+      pieCenterVal.textContent = defaultCenterVal;
+      pieCenterLbl.textContent = defaultCenterLbl;
+      topicsEl.innerHTML = `<div class="muted small">Gün içinde 20+ dk aktivite biriktikçe pasta grafiği ve konu özetleri burada görünecek.</div>`;
     } else {
-      topicsEl.innerHTML = topics
+      const totalTopicSec = Math.max(1, coloredTopics.reduce((acc, t) => acc + (t.seconds || 0), 0));
+      const radius = 80;
+      const circ = 2 * Math.PI * radius;
+      let accLen = 0;
+
+      const slicesHtml = coloredTopics
         .map((t, idx) => {
-          const w = Math.max(6, Math.round(((t.seconds || 0) / maxTopicSec) * 100));
+          const frac = (t.seconds || 0) / totalTopicSec;
+          const segLen = Math.max(4, frac * circ - (coloredTopics.length > 1 ? 2.5 : 0));
+          const dashOffset = -accLen;
+          accLen += frac * circ;
           return `
-            <div class="attention-card" data-tidx="${idx}" title="Zaman çizelgesinde detayını aç">
+            <circle
+              class="pie-slice"
+              data-pidx="${idx}"
+              cx="110" cy="110" r="${radius}"
+              fill="none"
+              stroke="${esc(t.displayColor)}"
+              stroke-width="34"
+              stroke-dasharray="${segLen.toFixed(2)} ${(circ - segLen).toFixed(2)}"
+              stroke-dashoffset="${dashOffset.toFixed(2)}"
+            />`;
+        })
+        .join("");
+
+      pieSvg.innerHTML = `
+        <circle cx="110" cy="110" r="${radius}" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="34" />
+        ${slicesHtml}`;
+      pieCenterVal.textContent = defaultCenterVal;
+      pieCenterLbl.textContent = defaultCenterLbl;
+
+      topicsEl.innerHTML = coloredTopics
+        .map((t, idx) => {
+          const pct = Math.round(((t.seconds || 0) / totalTopicSec) * 100);
+          const rangesHtml = (t.time_ranges || []).length
+            ? `<div class="attention-ranges">${t.time_ranges
+                .map((r) => `<span class="attention-range-chip">🕒 ${esc(r)}</span>`)
+                .join("")}</div>`
+            : "";
+          return `
+            <div class="attention-card" data-tidx="${idx}" style="border-left:3.5px solid ${esc(t.displayColor)};" title="Zaman çizelgesinde detayını aç">
               <div class="attention-card-top">
                 <div class="attention-title-wrap">
                   <span class="attention-icon">${esc(t.icon || "•")}</span>
                   <div style="min-width:0;">
                     <div class="attention-title">${esc(t.title)}</div>
-                    ${t.detail ? `<div class="attention-detail" title="${esc(t.detail)}">${esc(t.detail)}</div>` : ""}
+                    ${t.detail ? `<div class="attention-detail">${esc(t.detail)}</div>` : ""}
                   </div>
                 </div>
-                <span class="attention-dur">${fmtDuration(t.seconds)}</span>
+                <span class="attention-dur">${fmtDuration(t.seconds)} <span class="muted small">(%${pct})</span></span>
               </div>
-              <div class="attention-bar-track">
-                <div class="attention-bar-fill" style="width:${w}%;background:${esc(t.color || "#60a5fa")}"></div>
-              </div>
+              ${rangesHtml}
             </div>`;
         })
         .join("");
 
-      topicsEl.querySelectorAll(".attention-card").forEach((card) => {
-        card.addEventListener("click", () => {
-          const t = topics[Number(card.dataset.tidx)];
-          const blocks = data.timeline?.topic_blocks || [];
-          const match =
-            (t.block_key && blocks.find((b) => b.block_key === t.block_key)) ||
-            blocks.find((b) => b.topic_id === t.category) ||
-            blocks[0];
-          if (match) {
-            state.highlightedTrackId = "__story__";
-            const summaryPart = match.summary ? `${match.summary} · ` : "";
-            openDrilldown({
-              title: match.label,
-              subtitle: `${summaryPart}${match.start_hhmm} – ${match.end_hhmm} · ${match.clip_count} içerik · Toplam ${fmtDuration(match.active_seconds)}`,
-              clips: match.clips,
-              trackColor: match.color,
-              topicBlockKey: match.block_key,
-            });
-            $("#drilldownPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
-          }
+      const highlightIdx = (activeIdx) => {
+        pieSvg.querySelectorAll(".pie-slice").forEach((sl) => {
+          const idx = Number(sl.dataset.pidx);
+          sl.classList.toggle("active", activeIdx === idx);
+          sl.classList.toggle("dimmed", activeIdx !== null && activeIdx !== idx);
         });
+        topicsEl.querySelectorAll(".attention-card").forEach((cd) => {
+          cd.classList.toggle("active", activeIdx === Number(cd.dataset.tidx));
+        });
+        if (activeIdx === null) {
+          pieCenterVal.textContent = defaultCenterVal;
+          pieCenterLbl.textContent = defaultCenterLbl;
+        } else {
+          const t = coloredTopics[activeIdx];
+          const pct = Math.round(((t.seconds || 0) / totalTopicSec) * 100);
+          pieCenterVal.textContent = `${fmtDuration(t.seconds)}`;
+          pieCenterLbl.textContent = `%${pct} · ${t.title}`;
+        }
+      };
+
+      pieSvg.querySelectorAll(".pie-slice").forEach((sl) => {
+        const idx = Number(sl.dataset.pidx);
+        sl.addEventListener("mouseenter", () => highlightIdx(idx));
+        sl.addEventListener("mouseleave", () => highlightIdx(null));
+        sl.addEventListener("click", () => openTopicDrilldown(coloredTopics[idx]));
+      });
+
+      topicsEl.querySelectorAll(".attention-card").forEach((card) => {
+        const idx = Number(card.dataset.tidx);
+        card.addEventListener("mouseenter", () => highlightIdx(idx));
+        card.addEventListener("mouseleave", () => highlightIdx(null));
+        card.addEventListener("click", () => openTopicDrilldown(coloredTopics[idx]));
       });
     }
 
@@ -564,7 +734,6 @@
 
     // 3. Quiet Footer: Intention, Insights, Optional AI
     $("#intentionInput").value = data.reflection?.intention || "";
-    $("#reflectionTextarea").value = data.reflection?.reflection || "";
     if (data.reflection?.ai_analysis) {
       $("#aiAnalysisText").textContent = data.reflection.ai_analysis;
       $("#aiAnalysisBox").classList.remove("hidden");
@@ -1098,142 +1267,374 @@
     panel.classList.remove("hidden");
   }
 
-  // ---------- Recall Ritual View ----------
-  function renderRecallView(data) {
-    const wrap = $("#recallCards");
-    const candidates = data.recall_candidates || [];
+  // ---------- Daily Focus Bottle, Plan & To-Do List ----------
+  const TASK_CAT_LABELS = {
+    study: { label: "Ders", icon: "📐", color: "#30d158" },
+    coding: { label: "Kodlama", icon: "💻", color: "#0a84ff" },
+    project: { label: "Proje", icon: "🚀", color: "#bf5af2" },
+    reading: { label: "Okuma", icon: "📚", color: "#ff9f0a" },
+    personal: { label: "Kişisel", icon: "✨", color: "#64d2ff" },
+  };
 
-    if (candidates.length === 0) {
-      wrap.innerHTML = `
-        <div class="card" style="text-align:center;padding:36px;">
-          <p style="font-size:15px;font-weight:600;margin-bottom:6px;">Bugün için süzülmüş içerik henüz yok</p>
-          <p class="muted small">Gün içinde 1-2 dakikadan uzun okuduğun/izlediğin içerikler burada Active Recall kartına dönüşecek.</p>
-        </div>`;
-      return;
-    }
-
-    wrap.innerHTML = candidates
-      .map((c, idx) => {
-        const isPromoted = c.status === "promoted";
-        const isDismissed = c.status === "dismissed";
-        const typeLabel = TYPE_LABELS[c.source_type] || "İçerik";
-        const relatedHtml = (c.related_dots || []).length
-          ? `<div class="related-chips">
-               <span>İlgili mevcut Dot'lar:</span>
-               ${c.related_dots
-                 .map(
-                   (rd) => `
-                 <label class="related-check">
-                   <input type="checkbox" class="rel-dot-cb" value="${rd.id}" checked />
-                   <span>${esc(rd.title)}</span>
-                 </label>`
-                 )
-                 .join("")}
-             </div>`
-          : "";
-
-        return `
-          <div class="recall-card ${isPromoted ? "promoted" : ""} ${isDismissed ? "dismissed" : ""}" data-cidx="${idx}">
-            <div class="recall-top">
-              <div style="display:flex;gap:12px;align-items:flex-start;min-width:0;">
-                ${c.thumbnail_url ? `<img class="recall-thumb" src="${esc(c.thumbnail_url)}" alt="" loading="lazy" />` : ""}
-                <div style="min-width:0;">
-                  <div class="recall-title">${esc(c.title)}</div>
-                  <div class="recall-meta">
-                    <span class="type-badge ${esc(c.source_type)}">${esc(typeLabel)}</span>
-                    <span>${esc(c.first_seen)} · ${c.duration_min} dk</span>
-                    <span>${esc(c.domain || c.app_name)}</span>
-                    ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#93c5fd;">Kaynağa git ↗</a>` : ""}
-                  </div>
-                </div>
-              </div>
-              ${isPromoted ? `<span class="mini-pill emerald">✓ Dot Eklendi</span>` : ""}
-              ${isDismissed ? `<span class="mini-pill">Elendi</span>` : ""}
-            </div>
-
-            ${
-              !isPromoted && !isDismissed
-                ? `
-              <div class="recall-prompt">💭 ${esc(c.recall_prompt)}</div>
-              <textarea class="textarea recall-note-input" rows="2" placeholder="Aklında kalan tek cümleyi yaz (boş da bırakabilirsin)..."></textarea>
-              <div class="form-grid">
-                <input type="text" class="input recall-tags-input" value="${esc((c.suggested_tags || []).join(", "))}" placeholder="Etiketler (virgülle)" />
-                <div class="recall-actions" style="justify-content:flex-end;">
-                  <button class="btn btn-sm btn-ghost dismiss-recall-btn">Gürültü — Ele</button>
-                  <button class="btn btn-sm btn-emerald promote-recall-btn">● Dot Olarak Kaydet</button>
-                </div>
-              </div>
-              ${relatedHtml}
-            `
-                : ""
-            }
-          </div>`;
-      })
-      .join("");
-
-    wrap.querySelectorAll(".recall-card").forEach((card) => {
-      const c = candidates[Number(card.dataset.cidx)];
-      const promoteBtn = card.querySelector(".promote-recall-btn");
-      const dismissBtn = card.querySelector(".dismiss-recall-btn");
-
-      if (promoteBtn) {
-        promoteBtn.addEventListener("click", async () => {
-          const recallNote = card.querySelector(".recall-note-input")?.value || "";
-          const tags = card.querySelector(".recall-tags-input")?.value || "";
-          const linkedIds = Array.from(card.querySelectorAll(".rel-dot-cb:checked")).map((cb) => Number(cb.value));
-
-          try {
-            await api("/api/dots", {
-              method: "POST",
-              body: JSON.stringify({
-                title: c.title,
-                recall_note: recallNote,
-                summary: `${c.domain || c.app_name} üzerinden ${c.duration_min} dk incelendi (${c.first_seen}).`,
-                source_url: c.url,
-                source_app: c.app_name,
-                source_type: c.source_type,
-                tags,
-                day: state.selectedDay,
-                duration_seconds: c.duration_seconds,
-                candidate_key: c.candidate_key,
-                linked_dot_ids: linkedIds,
-              }),
-            });
-            showToast("Dot Second Brain'e eklendi!");
-            await Promise.all([loadDay(state.selectedDay), pollStatus()]);
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      }
-
-      if (dismissBtn) {
-        dismissBtn.addEventListener("click", async () => {
-          try {
-            await api("/api/recall/dismiss", {
-              method: "POST",
-              body: JSON.stringify({ day: state.selectedDay, candidate_key: c.candidate_key }),
-            });
-            showToast("Gürültü olarak elendi");
-            await loadDay(state.selectedDay);
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
-      }
-    });
+  function fmtHoursMin(mins) {
+    const m = Math.max(0, Math.round(mins || 0));
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h === 0) return `${rem} dk`;
+    return rem === 0 ? `${h} sa` : `${h} sa ${rem} dk`;
   }
 
-  // ---------- Interactive Force-Directed Dot Graph ----------
+  async function loadPlan(dayStr) {
+    const d = dayStr || state.selectedDay;
+    if (!d) return;
+    const data = await api(`/api/plan?date=${encodeURIComponent(d)}`);
+    state.planData = data;
+    renderPlanView(data);
+  }
+
+  function renderPlanView(data) {
+    if (!data) return;
+    const plan = data.plan || { target_minutes: 240, reward_note: "" };
+    const b = data.bottle || {};
+    const tasks = data.tasks || [];
+
+    const fillPct = Math.max(0, Math.min(100, Number(b.fill_pct || 0)));
+    const rawPct = Math.round(Number(b.raw_pct || 0));
+    const targetMins = Number(plan.target_minutes || 240);
+    const focusSec = Number(b.focus_seconds || 0);
+    const remainingSec = Number(b.remaining_seconds || 0);
+    const goalReached = Boolean(b.goal_reached);
+
+    // Update top nav badge
+    const navBadge = $("#planBottleBadge");
+    if (navBadge) {
+      navBadge.textContent = goalReached ? "✓" : `${Math.round(fillPct)}%`;
+      navBadge.classList.toggle("goal-done", goalReached);
+    }
+
+    // Bottle SVG liquid level: cavity y=340 (bottom) to y=96 (top of bottle body), wave top ~14px in group
+    const liquidGroup = $("#bottleLiquidGroup");
+    if (liquidGroup) {
+      const yEmpty = 338;
+      const yFull = 84;
+      const translateY = yEmpty - (fillPct / 100) * (yEmpty - yFull);
+      liquidGroup.style.transform = `translateY(${translateY.toFixed(1)}px)`;
+    }
+
+    // Dynamic liquid gradient shift (Apple Cyan -> Aqua -> Glowing Emerald when full!)
+    const sTop = $("#waterStopTop");
+    const sBot = $("#waterStopBot");
+    const bTop = $("#waterBackTop");
+    const bBot = $("#waterBackBot");
+    if (sTop && sBot && bTop && bBot) {
+      if (goalReached) {
+        sTop.setAttribute("stop-color", "#4ade80");
+        sBot.setAttribute("stop-color", "#16a34a");
+        bTop.setAttribute("stop-color", "#86efac");
+        bBot.setAttribute("stop-color", "#22c55e");
+      } else if (fillPct >= 55) {
+        sTop.setAttribute("stop-color", "#38bdf8");
+        sBot.setAttribute("stop-color", "#0ea5e9");
+        bTop.setAttribute("stop-color", "#67e8f9");
+        bBot.setAttribute("stop-color", "#0284c7");
+      } else {
+        sTop.setAttribute("stop-color", "#60a5fa");
+        sBot.setAttribute("stop-color", "#0a84ff");
+        bTop.setAttribute("stop-color", "#93c5fd");
+        bBot.setAttribute("stop-color", "#2563eb");
+      }
+    }
+
+    // Dynamic hour graduation ticks on right side of glass bottle
+    const ticksGroup = $("#bottleTicksGroup");
+    if (ticksGroup) {
+      const totalHours = targetMins / 60;
+      const tickCount = Math.min(8, Math.max(2, Math.round(totalHours)));
+      const ticksHtml = [];
+      for (let i = 1; i <= tickCount; i++) {
+        const frac = i / tickCount;
+        const ty = 334 - frac * 222;
+        const hrsVal = (totalHours * frac);
+        const lbl = Number.isInteger(hrsVal) ? `${hrsVal} sa` : `${hrsVal.toFixed(1)} sa`;
+        const isReached = fillPct >= frac * 100 - 1;
+        ticksHtml.push(`
+          <line x1="194" y1="${ty.toFixed(1)}" x2="203" y2="${ty.toFixed(1)}"
+                stroke="${isReached ? "#64d2ff" : "rgba(255,255,255,0.22)"}" stroke-width="${isReached ? "1.8" : "1.2"}" />
+          <text x="208" y="${(ty + 3.5).toFixed(1)}"
+                fill="${isReached ? "#ffffff" : "rgba(255,255,255,0.45)"}"
+                font-size="10.5" font-weight="${isReached ? "600" : "500"}"
+                font-family="-apple-system, BlinkMacSystemFont, sans-serif">${esc(lbl)}</text>
+        `);
+      }
+      ticksGroup.innerHTML = ticksHtml.join("");
+    }
+
+    // Readouts & Status Banner
+    const pctPill = $("#bottlePctPill");
+    if (pctPill) {
+      pctPill.textContent = `%${rawPct}`;
+      pctPill.classList.toggle("done", goalReached);
+    }
+    const daySub = $("#bottleDaySubtitle");
+    if (daySub) {
+      daySub.textContent = `${formatDayTr(data.day)} · Verimli çalıştıkça şişen otomatik dolar`;
+    }
+    if ($("#bottleFocusVal")) $("#bottleFocusVal").textContent = fmtDuration(focusSec);
+    if ($("#bottleTargetSub")) $("#bottleTargetSub").textContent = `/ ${fmtHoursMin(targetMins)} hedef`;
+    if ($("#planTargetLabel")) $("#planTargetLabel").textContent = fmtHoursMin(targetMins);
+    if ($("#planTargetSlider")) $("#planTargetSlider").value = String(targetMins);
+
+    $$("#goalPresetPills .pill").forEach((p) => {
+      p.classList.toggle("active", Number(p.dataset.mins) === targetMins);
+    });
+
+    const banner = $("#bottleStatusBanner");
+    if (banner) {
+      banner.classList.toggle("unlocked", goalReached);
+      const rewardTxt = (plan.reward_note || "").trim();
+      if (goalReached) {
+        const extraSec = Math.max(0, focusSec - targetMins * 60);
+        const extraNote = extraSec >= 300 ? ` (+${fmtDuration(extraSec)} ekstra odak!)` : "";
+        banner.innerHTML = `
+          <strong>🎉 Şişe Doldu! Serbest Zaman Kilidi Açıldı${esc(extraNote)}</strong>
+          <div style="margin-top:3px;font-size:12.5px;opacity:0.9;">
+            ${rewardTxt ? `Ödülün hazır: <strong>${esc(rewardTxt)}</strong>` : "Bugünkü çalışma hedefini tamamladın — artık gönül rahatlığıyla dinlenebilirsin."}
+          </div>`;
+      } else {
+        const driftSec = Number(b.drift_seconds || 0);
+        const driftHint =
+          driftSec >= 1800
+            ? `<div style="margin-top:3px;font-size:12px;color:#ffb340;">⚠ Şişe dolmadan önce ${fmtDuration(driftSec)} dikkat dağılması oldu — önce şişeyi doldur!</div>`
+            : `<div style="margin-top:3px;font-size:12px;opacity:0.8;">Önce verimli işlerini bitir, şişe %100 dolunca serbest zamanın tadını çıkar.</div>`;
+        banner.innerHTML = `
+          <strong>🔒 Serbest Zaman Kilidine ${fmtDuration(remainingSec)} kaldı</strong>
+          ${driftHint}`;
+      }
+    }
+
+    // What poured water into the bottle today
+    const contribEl = $("#bottleContributors");
+    if (contribEl) {
+      const contribs = b.contributors || [];
+      if (contribs.length === 0) {
+        contribEl.innerHTML = `<div class="muted small">Bu gün henüz verimli çalışma / öğrenme oturumu kaydedilmedi. Ders çalışmaya veya kodlamaya başladığında şişen kendiliğinden dolacak.</div>`;
+      } else {
+        const maxC = Math.max(1, contribs[0].seconds || 1);
+        contribEl.innerHTML = contribs
+          .map((c) => {
+            const w = Math.max(8, Math.round((c.seconds / maxC) * 100));
+            return `
+              <div class="bottle-contrib-row">
+                <div class="bottle-contrib-top">
+                  <span class="bottle-contrib-title" title="${esc(c.title)}">${esc(c.title)}</span>
+                  <span class="bottle-contrib-dur">+${fmtDuration(c.seconds)}</span>
+                </div>
+                <div class="bottle-contrib-track">
+                  <div class="bottle-contrib-fill" style="width:${w}%"></div>
+                </div>
+              </div>`;
+          })
+          .join("");
+      }
+    }
+
+    // Plan intention & reward inputs (avoid overwriting if user is actively typing in them)
+    const intInput = $("#planIntentionInput");
+    if (intInput && document.activeElement !== intInput) {
+      intInput.value = data.intention || "";
+    }
+    const rewInput = $("#planRewardInput");
+    if (rewInput && document.activeElement !== rewInput) {
+      rewInput.value = plan.reward_note || "";
+    }
+
+    // Carry-over button
+    const carryBtn = $("#carryOverTasksBtn");
+    if (carryBtn) {
+      const prevCnt = Number(data.prev_unfinished_count || 0);
+      carryBtn.classList.toggle("hidden", prevCnt === 0);
+      carryBtn.textContent = `↩ Dünden Kalanları Taşı (${prevCnt})`;
+    }
+
+    // Tasks progress label & list
+    const doneCount = tasks.filter((t) => t.completed).length;
+    const plannedMins = tasks.reduce((acc, t) => acc + Number(t.target_minutes || 0), 0);
+    const progEl = $("#tasksProgressLabel");
+    if (progEl) {
+      if (tasks.length === 0) {
+        progEl.textContent = "Bugün bitirmek istediğin 3–5 net görevi ekle";
+      } else {
+        const planPart = plannedMins > 0 ? ` · Toplam plan: ${fmtHoursMin(plannedMins)}` : "";
+        progEl.textContent = `${doneCount} / ${tasks.length} tamamlandı${planPart}`;
+      }
+    }
+
+    const listEl = $("#planTasksList");
+    if (listEl) {
+      if (tasks.length === 0) {
+        listEl.innerHTML = `
+          <div class="tasks-empty">
+            Henüz görev eklenmedi. Yukarıdan bugünkü ders, kodlama veya proje görevlerini ekleyip şişeni doldurmaya başla!
+          </div>`;
+      } else {
+        listEl.innerHTML = tasks
+          .map((t) => {
+            const cat = TASK_CAT_LABELS[t.category] || TASK_CAT_LABELS.study;
+            const isHigh = t.priority === "high";
+            return `
+              <div class="task-row ${t.completed ? "done" : ""} ${isHigh ? "high-prio" : ""}" data-tid="${t.id}">
+                <button class="task-check-btn ${t.completed ? "checked" : ""}" title="${t.completed ? "Tamamlanmadı yap" : "Tamamlandı işaretle"}">
+                  ${t.completed ? "✓" : ""}
+                </button>
+                <div class="task-main">
+                  <div class="task-title">${esc(t.title)}</div>
+                  <div class="task-meta">
+                    <span class="task-cat-pill" style="color:${cat.color};border-color:${hexToRgba(cat.color, 0.32)};background:${hexToRgba(cat.color, 0.1)};">
+                      ${cat.icon} ${esc(cat.label)}
+                    </span>
+                    ${t.target_minutes > 0 ? `<span class="task-dur-pill">⏱ ${fmtHoursMin(t.target_minutes)}</span>` : ""}
+                  </div>
+                </div>
+                <button class="task-icon-btn task-prio-btn ${isHigh ? "active" : ""}" title="Öncelikli yap / kaldır">★</button>
+                <button class="task-icon-btn task-del-btn" title="Görevi sil">✕</button>
+              </div>`;
+          })
+          .join("");
+
+        listEl.querySelectorAll(".task-row").forEach((row) => {
+          const tid = Number(row.dataset.tid);
+          const task = tasks.find((x) => x.id === tid);
+          if (!task) return;
+
+          row.querySelector(".task-check-btn")?.addEventListener("click", async () => {
+            try {
+              await api(`/api/tasks/${tid}`, {
+                method: "PUT",
+                body: JSON.stringify({ completed: !task.completed }),
+              });
+              await loadPlan(state.selectedDay);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+
+          row.querySelector(".task-prio-btn")?.addEventListener("click", async () => {
+            try {
+              await api(`/api/tasks/${tid}`, {
+                method: "PUT",
+                body: JSON.stringify({ priority: task.priority === "high" ? "normal" : "high" }),
+              });
+              await loadPlan(state.selectedDay);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+
+          row.querySelector(".task-del-btn")?.addEventListener("click", async () => {
+            try {
+              await api(`/api/tasks/${tid}`, { method: "DELETE" });
+              await loadPlan(state.selectedDay);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        });
+      }
+    }
+  }
+
+  // ---------- Jump From Any Dot Consumption Log Straight Into Timeline ----------
+  function _hhmmToSec(str) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(str || "").trim());
+    if (!m) return -1;
+    return Number(m[1]) * 3600 + Number(m[2]) * 60;
+  }
+
+  function formatDayTr(isoDay) {
+    const parts = String(isoDay || "").split("-");
+    if (parts.length !== 3) return isoDay || "";
+    const months = ["", "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+    const d = Number(parts[2]);
+    const mo = months[Number(parts[1])] || parts[1];
+    return `${d} ${mo} ${parts[0]}`;
+  }
+
+  async function jumpToConsumptionLog(dayStr, startHhmm = "", focusTitle = "") {
+    if (!dayStr) return;
+    switchView("timeline");
+    await loadDay(dayStr, true);
+    renderDayPicker();
+
+    const tl = state.dayData?.timeline;
+    if (!tl) return;
+
+    const targetSec = _hhmmToSec(startHhmm);
+    const topicBlocks = tl.topic_blocks || [];
+    let matchedBlock = null;
+
+    if (targetSec >= 0 && topicBlocks.length > 0) {
+      matchedBlock = topicBlocks.find(
+        (b) => targetSec >= (b.start_sec - 300) && targetSec <= (b.end_sec + 300)
+      );
+      if (!matchedBlock) {
+        // Nearest block by time
+        matchedBlock = topicBlocks.reduce((best, cur) => {
+          const dBest = Math.abs((best.start_sec + best.end_sec) / 2 - targetSec);
+          const dCur = Math.abs((cur.start_sec + cur.end_sec) / 2 - targetSec);
+          return dCur < dBest ? cur : best;
+        }, topicBlocks[0]);
+      }
+    }
+
+    if (matchedBlock) {
+      openDrilldown({
+        title: matchedBlock.label,
+        subtitle: `${dayStr} · ${matchedBlock.start_hhmm}–${matchedBlock.end_hhmm} · ${matchedBlock.clip_count} içerik · ${fmtDuration(matchedBlock.active_seconds)}`,
+        clips: matchedBlock.clips || [],
+        trackColor: matchedBlock.color,
+        topicBlockKey: matchedBlock.block_key,
+      });
+      const ddPanel = $("#drilldownPanel");
+      if (ddPanel) {
+        setTimeout(() => {
+          ddPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+          // Highlight the exact matching clip row if title or start_hhmm matches
+          if (focusTitle || startHhmm) {
+            const rows = ddPanel.querySelectorAll("[data-clip-row]");
+            const lowTitle = (focusTitle || "").toLowerCase().slice(0, 28);
+            for (const row of rows) {
+              const txt = row.textContent.toLowerCase();
+              if ((startHhmm && txt.includes(startHhmm)) || (lowTitle && txt.includes(lowTitle))) {
+                row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                row.style.borderColor = "#0a84ff";
+                row.style.background = "rgba(10, 132, 255, 0.16)";
+                setTimeout(() => {
+                  row.style.borderColor = "";
+                  row.style.background = "";
+                }, 2600);
+                break;
+              }
+            }
+          }
+        }, 120);
+      }
+    }
+    showToast(`${formatDayTr(dayStr)}${startHhmm ? ` · ${startHhmm}` : ""} tüketim loguna gidildi`);
+  }
+
+  // ---------- Obsidian-Grade Interactive Force-Directed Dot Graph ----------
   const graphEngine = (() => {
-    let canvas, ctx;
+    let canvas, ctx, wrapEl;
     let width = 800, height = 560;
     let nodes = [];
     let links = [];
     let rafId = null;
 
-    // Camera transform
+    // Camera transform (smooth interpolation targets)
     let camX = 0, camY = 0, zoom = 1;
+    let targetCamX = null, targetCamY = null, targetZoom = null;
+    let alpha = 1.0;
+
     let hoveredId = null;
     let draggingNode = null;
     let isPanning = false;
@@ -1242,9 +1643,15 @@
 
     function init() {
       canvas = $("#dotGraphCanvas");
+      wrapEl = $("#canvasWrap");
+      if (!canvas) return;
       ctx = canvas.getContext("2d");
 
       window.addEventListener("resize", resize);
+      if (typeof ResizeObserver !== "undefined" && wrapEl) {
+        const ro = new ResizeObserver(() => resize());
+        ro.observe(wrapEl);
+      }
 
       canvas.addEventListener("mousedown", onMouseDown);
       window.addEventListener("mousemove", onMouseMove);
@@ -1253,11 +1660,9 @@
     }
 
     function resize() {
-      if (!canvas) return;
-      const wrap = $("#canvasWrap");
-      if (!wrap) return;
-      const rect = wrap.getBoundingClientRect();
-      if (rect.width < 10 || rect.height < 10) return;
+      if (!canvas || !wrapEl) return;
+      const rect = wrapEl.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return;
       width = rect.width;
       height = rect.height;
       const dpr = window.devicePixelRatio || 1;
@@ -1281,18 +1686,25 @@
         degree.set(l.target, (degree.get(l.target) || 0) + 1);
       });
 
+      const hadPrev = oldPos.size > 0;
+      const goldenAngle = 2.399963229728653;
+
       nodes = rawNodes.map((n, i) => {
         const prev = oldPos.get(n.id);
-        const angle = (i / Math.max(1, rawNodes.length)) * Math.PI * 2;
-        const r = 110 + (i % 3) * 45;
+        // Phyllotaxis spiral initial layout avoids clumping/explosions
+        const r = 42 * Math.sqrt(i + 1);
+        const angle = i * goldenAngle;
+        const deg = degree.get(n.id) || 0;
+        const totalMin = Math.max(0, (n.total_seconds || n.duration_seconds || 0) / 60);
+        const radius = Math.min(20, 6.5 + Math.min(6.5, deg * 1.15) + Math.min(7, Math.sqrt(totalMin) * 0.55));
         return {
           ...n,
           x: prev ? prev.x : Math.cos(angle) * r,
           y: prev ? prev.y : Math.sin(angle) * r,
-          vx: prev ? prev.vx : 0,
-          vy: prev ? prev.vy : 0,
-          degree: degree.get(n.id) || 0,
-          radius: 7 + Math.min(8, (degree.get(n.id) || 0) * 1.6),
+          vx: prev ? prev.vx * 0.3 : 0,
+          vy: prev ? prev.vy * 0.3 : 0,
+          degree: deg,
+          radius,
         };
       });
 
@@ -1300,6 +1712,50 @@
       links = rawLinks
         .filter((l) => nodeMap.has(l.source) && nodeMap.has(l.target))
         .map((l) => ({ ...l, sNode: nodeMap.get(l.source), tNode: nodeMap.get(l.target) }));
+
+      alpha = hadPrev ? 0.55 : 1.0;
+
+      // Pre-warm physics synchronously on initial load so the graph opens already settled & framed!
+      if (!hadPrev && nodes.length > 0) {
+        for (let step = 0; step < 90; step++) {
+          tick(true);
+        }
+        alpha = 0.25;
+      }
+    }
+
+    function fitToView() {
+      if (nodes.length === 0 || width < 40 || height < 40) {
+        camX = 0; camY = 0; zoom = 1;
+        targetCamX = null; targetCamY = null; targetZoom = null;
+        return;
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const n of nodes) {
+        minX = Math.min(minX, n.x - 60);
+        maxX = Math.max(maxX, n.x + 60);
+        minY = Math.min(minY, n.y - 40);
+        maxY = Math.max(maxY, n.y + 50);
+      }
+      const spanX = Math.max(180, maxX - minX);
+      const spanY = Math.max(180, maxY - minY);
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const nextZoom = Math.max(0.42, Math.min(1.35, Math.min((width - 80) / spanX, (height - 80) / spanY)));
+      zoom = nextZoom;
+      camX = -cx * nextZoom;
+      camY = -cy * nextZoom;
+      targetCamX = null;
+      targetCamY = null;
+      targetZoom = null;
+    }
+
+    function focusNode(dotId) {
+      const n = nodes.find((x) => x.id === dotId);
+      if (!n) return;
+      targetZoom = Math.max(zoom, 1.05);
+      targetCamX = -n.x * targetZoom;
+      targetCamY = -n.y * targetZoom;
     }
 
     function nodeMatchesFilter(n) {
@@ -1308,24 +1764,40 @@
       }
       if (state.graphSearch) {
         const q = state.graphSearch.toLowerCase();
-        const hay = `${n.title} ${n.recall_note} ${n.summary} ${(n.tags || []).join(" ")}`.toLowerCase();
+        const logsHay = (n.logs || []).map((lg) => `${lg.title} ${lg.source}`).join(" ");
+        const hay = `${n.title} ${n.recall_note || ""} ${n.summary || ""} ${logsHay} ${(n.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     }
 
-    function tick() {
+    function tick(prewarm = false) {
       const N = nodes.length;
-      // Repulsion
+      if (N === 0) return;
+      if (!prewarm && alpha < 0.004 && !draggingNode) return;
+
+      const strength = Math.max(0.12, alpha);
+
+      // Clamped repulsion (never explodes off-screen!)
       for (let i = 0; i < N; i++) {
         for (let j = i + 1; j < N; j++) {
           const a = nodes[i];
           const b = nodes[j];
           let dx = b.x - a.x;
           let dy = b.y - a.y;
-          let dist2 = dx * dx + dy * dy + 0.01;
-          let dist = Math.sqrt(dist2);
-          const force = 2600 / dist2;
+          let dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < 1) {
+            dx = (i % 2 === 0 ? 1 : -1) * 0.5;
+            dy = (j % 2 === 0 ? 1 : -1) * 0.5;
+            dist = 1;
+          }
+          const effDist = Math.max(32, dist);
+          const minSep = a.radius + b.radius + 54;
+          let force = (3600 / (effDist * effDist)) * strength;
+          if (dist < minSep) {
+            force += (minSep - dist) * 0.08 * strength;
+          }
+          force = Math.min(8, force);
           const fx = (dx / dist) * force;
           const fy = (dy / dist) * force;
           if (draggingNode !== a) { a.vx -= fx; a.vy -= fy; }
@@ -1333,36 +1805,85 @@
         }
       }
 
-      // Spring attraction on links
+      // Spring attraction on links (stronger for AI semantic links)
       for (const l of links) {
         const a = l.sNode;
         const b = l.tNode;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const targetDist = l.type === "manual" ? 115 : 145;
-        const force = (dist - targetDist) * 0.014;
+        const targetDist = l.type === "ai" ? 118 : l.type === "manual" ? 125 : 158;
+        const k = l.type === "ai" ? 0.022 : 0.012;
+        const force = Math.max(-6, Math.min(6, (dist - targetDist) * k * strength));
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
         if (draggingNode !== a) { a.vx += fx; a.vy += fy; }
         if (draggingNode !== b) { b.vx -= fx; b.vy -= fy; }
       }
 
-      // Gentle gravity toward center + damping
+      // Gentle center gravity + velocity clamping + cooling
+      const maxV = 10;
       for (const n of nodes) {
         if (draggingNode === n) continue;
-        n.vx += -n.x * 0.004;
-        n.vy += -n.y * 0.004;
-        n.vx *= 0.86;
-        n.vy *= 0.86;
+        n.vx += -n.x * 0.0055 * strength;
+        n.vy += -n.y * 0.0055 * strength;
+        n.vx *= 0.82;
+        n.vy *= 0.82;
+        const speed = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
+        if (speed > maxV) {
+          n.vx = (n.vx / speed) * maxV;
+          n.vy = (n.vy / speed) * maxV;
+        }
         n.x += n.vx;
         n.y += n.vy;
       }
+
+      if (!draggingNode) {
+        alpha *= prewarm ? 0.985 : 0.988;
+      }
+    }
+
+    function stepCamera() {
+      if (targetCamX !== null) {
+        camX += (targetCamX - camX) * 0.14;
+        camY += (targetCamY - camY) * 0.14;
+        if (targetZoom !== null) zoom += (targetZoom - zoom) * 0.14;
+        if (Math.abs(targetCamX - camX) < 0.6 && Math.abs(targetCamY - camY) < 0.6) {
+          camX = targetCamX;
+          camY = targetCamY;
+          if (targetZoom !== null) zoom = targetZoom;
+          targetCamX = null;
+          targetCamY = null;
+          targetZoom = null;
+        }
+      }
+    }
+
+    function drawRoundedRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
     }
 
     function draw() {
       if (!ctx) return;
       ctx.clearRect(0, 0, width, height);
+
+      if (nodes.length === 0) {
+        ctx.fillStyle = "rgba(255,255,255,0.45)";
+        ctx.font = "500 14px -apple-system, BlinkMacSystemFont, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("İkinci Beyin arka planda otomatik hazırlanıyor...", width / 2, height / 2);
+        return;
+      }
 
       ctx.save();
       ctx.translate(width / 2 + camX, height / 2 + camY);
@@ -1378,7 +1899,7 @@
         });
       }
 
-      // Draw links
+      // 1. Draw links (Obsidian aesthetic: Apple Blue for AI semantic links, Purple manual, subtle Silver tags)
       for (const l of links) {
         const a = l.sNode;
         const b = l.tNode;
@@ -1388,31 +1909,53 @@
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
-        if (isHighlighted) {
-          ctx.strokeStyle = l.type === "manual" ? "rgba(124, 140, 255, 0.85)" : "rgba(148, 163, 184, 0.55)";
-          ctx.lineWidth = l.type === "manual" ? 2.1 : 1.4;
+        if (l.type === "ai") {
+          if (isHighlighted) {
+            ctx.strokeStyle = "rgba(10, 132, 255, 0.95)";
+            ctx.lineWidth = 2.2 / Math.max(0.7, zoom);
+          } else if (focusId) {
+            ctx.strokeStyle = "rgba(10, 132, 255, 0.08)";
+            ctx.lineWidth = 1;
+          } else {
+            ctx.strokeStyle = bothMatch ? "rgba(10, 132, 255, 0.45)" : "rgba(10, 132, 255, 0.06)";
+            ctx.lineWidth = 1.45;
+          }
+        } else if (l.type === "manual") {
+          if (isHighlighted) {
+            ctx.strokeStyle = "rgba(191, 90, 242, 0.92)";
+            ctx.lineWidth = 2.0 / Math.max(0.7, zoom);
+          } else {
+            ctx.strokeStyle = bothMatch && !focusId ? "rgba(191, 90, 242, 0.35)" : "rgba(191, 90, 242, 0.06)";
+            ctx.lineWidth = 1.2;
+          }
         } else {
-          ctx.strokeStyle = bothMatch ? "rgba(148, 163, 184, 0.18)" : "rgba(148, 163, 184, 0.05)";
-          ctx.lineWidth = 1;
+          if (isHighlighted) {
+            ctx.strokeStyle = "rgba(161, 161, 170, 0.65)";
+            ctx.lineWidth = 1.3;
+          } else {
+            ctx.strokeStyle = bothMatch && !focusId ? "rgba(161, 161, 170, 0.16)" : "rgba(161, 161, 170, 0.04)";
+            ctx.lineWidth = 0.9;
+          }
         }
         ctx.stroke();
       }
 
-      // Draw nodes
+      // 2. Draw nodes
       for (const n of nodes) {
         const matches = nodeMatchesFilter(n);
         const isSelected = n.id === state.selectedDotId;
         const isHovered = n.id === hoveredId;
-        const isDimmed = !matches || (focusId && !connectedSet.has(n.id));
+        const isNeighbor = focusId && connectedSet.has(n.id);
+        const isDimmed = !matches || (focusId && !isNeighbor);
 
-        const baseColor = TYPE_COLORS[n.source_type] || "#7c8cff";
-        ctx.globalAlpha = isDimmed ? 0.2 : 1;
+        const baseColor = TYPE_COLORS[n.source_type] || "#0a84ff";
+        ctx.globalAlpha = isDimmed ? 0.16 : 1;
 
-        // Glow for selected/hovered
-        if (isSelected || isHovered) {
+        // Soft outer obsidian glow
+        if (isSelected || isHovered || (n.degree >= 3 && !isDimmed)) {
           ctx.beginPath();
-          ctx.arc(n.x, n.y, n.radius + 7, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(124, 140, 255, 0.22)";
+          ctx.arc(n.x, n.y, n.radius + (isSelected || isHovered ? 9 : 4), 0, Math.PI * 2);
+          ctx.fillStyle = isSelected || isHovered ? "rgba(10, 132, 255, 0.28)" : hexToRgba(baseColor, 0.14);
           ctx.fill();
         }
 
@@ -1421,18 +1964,35 @@
         ctx.fillStyle = baseColor;
         ctx.fill();
 
-        if (isSelected) {
+        if (isSelected || isHovered) {
           ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 2;
+          ctx.lineWidth = isSelected ? 2.4 : 1.6;
           ctx.stroke();
         }
 
-        // Label
-        ctx.font = `${isSelected || isHovered ? "600 12px" : "500 11px"} -apple-system, BlinkMacSystemFont, sans-serif`;
-        ctx.fillStyle = isSelected || isHovered ? "#ffffff" : "#cbd5e1";
-        ctx.textAlign = "center";
-        const shortLabel = n.title.length > 30 ? n.title.slice(0, 28) + "…" : n.title;
-        ctx.fillText(shortLabel, n.x, n.y + n.radius + 14);
+        // Crisp readable labels (Obsidian-style: always visible on hover/select/neighbor or zoomed-in)
+        const showLabel = isSelected || isHovered || isNeighbor || zoom >= 0.62 || n.radius >= 11;
+        if (showLabel && !isDimmed) {
+          const shortLabel = n.title.length > 32 ? n.title.slice(0, 30) + "…" : n.title;
+          const fontSize = isSelected || isHovered ? 12.5 : 11;
+          ctx.font = `${isSelected || isHovered ? "600" : "500"} ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+          ctx.textAlign = "center";
+          const ly = n.y + n.radius + 15;
+
+          if (isSelected || isHovered) {
+            const tw = ctx.measureText(shortLabel).width;
+            ctx.fillStyle = "rgba(18, 20, 26, 0.88)";
+            drawRoundedRect(n.x - tw / 2 - 7, ly - fontSize, tw + 14, fontSize + 7, 6);
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+            ctx.fillStyle = "#ffffff";
+          } else {
+            ctx.fillStyle = isNeighbor ? "#f2f2f7" : "rgba(229, 229, 234, 0.82)";
+          }
+          ctx.fillText(shortLabel, n.x, ly);
+        }
         ctx.globalAlpha = 1;
       }
 
@@ -1444,7 +2004,8 @@
         rafId = null;
         return;
       }
-      tick();
+      tick(false);
+      stepCamera();
       draw();
       rafId = requestAnimationFrame(loop);
     }
@@ -1453,19 +2014,14 @@
       if (!rafId) rafId = requestAnimationFrame(loop);
     }
 
-    function resetCamera() {
-      camX = 0;
-      camY = 0;
-      zoom = 1;
-    }
-
     function hitTest(mx, my) {
       const w = screenToWorld(mx, my);
       for (let i = nodes.length - 1; i >= 0; i--) {
         const n = nodes[i];
         const dx = w.x - n.x;
         const dy = w.y - n.y;
-        if (dx * dx + dy * dy <= (n.radius + 7) * (n.radius + 7)) {
+        const hitR = n.radius + 8 / Math.max(0.6, zoom);
+        if (dx * dx + dy * dy <= hitR * hitR) {
           return n;
         }
       }
@@ -1481,8 +2037,12 @@
       const pos = getCanvasCoords(e);
       const hit = hitTest(pos.x, pos.y);
       dragMoved = false;
+      targetCamX = null;
+      targetCamY = null;
+      targetZoom = null;
       if (hit) {
         draggingNode = hit;
+        alpha = Math.max(alpha, 0.35);
       } else {
         isPanning = true;
         panStartX = e.clientX - camX;
@@ -1515,9 +2075,9 @@
 
     function onMouseUp(e) {
       if (draggingNode && !dragMoved) {
-        selectDot(draggingNode.id);
+        selectDot(draggingNode.id, false);
       } else if (isPanning && !dragMoved && e.target === canvas) {
-        selectDot(null);
+        selectDot(null, false);
       }
       draggingNode = null;
       isPanning = false;
@@ -1525,18 +2085,32 @@
 
     function onWheel(e) {
       e.preventDefault();
-      const delta = e.deltaY > 0 ? 0.9 : 1.1;
-      zoom = Math.max(0.35, Math.min(2.6, zoom * delta));
+      targetCamX = null;
+      targetCamY = null;
+      targetZoom = null;
+      const pos = getCanvasCoords(e);
+      const before = screenToWorld(pos.x, pos.y);
+      const factor = e.deltaY > 0 ? 0.9 : 1.11;
+      zoom = Math.max(0.28, Math.min(2.8, zoom * factor));
+      // Cursor-anchored smooth zoom!
+      camX = pos.x - width / 2 - before.x * zoom;
+      camY = pos.y - height / 2 - before.y * zoom;
     }
 
-    return { init, resize, setData, start, resetCamera };
+    return { init, resize, setData, start, fitToView, focusNode };
   })();
 
-  async function loadGraph() {
+  async function loadGraph(shouldFit = false) {
     const data = await api("/api/graph");
     state.graphData = data;
     $("#dotsCountBadge").textContent = String((data.nodes || []).length);
+    if (data.graph_sync) {
+      renderGraphSyncPill(data.graph_sync);
+    }
     graphEngine.setData(data.nodes || [], data.links || []);
+    if (shouldFit) {
+      graphEngine.fitToView();
+    }
     renderGraphTagBar(data.tags || []);
     renderGraphInspector();
   }
@@ -1544,8 +2118,8 @@
   function renderGraphTagBar(tags) {
     const bar = $("#graphTagBar");
     const pills = [
-      `<button class="pill ${state.activeTagFilter === "" ? "active" : ""}" data-tag="">Tüm Dot'lar (${state.graphData.nodes.length})</button>`,
-      ...tags.slice(0, 10).map(
+      `<button class="pill ${state.activeTagFilter === "" ? "active" : ""}" data-tag="">Tüm Kavramlar (${state.graphData.nodes.length})</button>`,
+      ...tags.slice(0, 12).map(
         (t) =>
           `<button class="pill ${state.activeTagFilter === t.tag ? "active" : ""}" data-tag="${esc(t.tag)}">#${esc(t.tag)} (${t.count})</button>`
       ),
@@ -1560,8 +2134,11 @@
     });
   }
 
-  function selectDot(dotId) {
+  function selectDot(dotId, panCamera = true) {
     state.selectedDotId = dotId;
+    if (dotId && panCamera) {
+      graphEngine.focusNode(dotId);
+    }
     renderGraphInspector();
   }
 
@@ -1571,44 +2148,65 @@
     const links = state.graphData.links || [];
 
     if (!state.selectedDotId) {
-      const visible = nodes.filter((n) => {
-        if (state.activeTagFilter && !(n.tags || []).includes(state.activeTagFilter)) return false;
-        if (state.graphSearch) {
-          const q = state.graphSearch.toLowerCase();
-          return `${n.title} ${n.recall_note} ${n.summary} ${(n.tags || []).join(" ")}`.toLowerCase().includes(q);
-        }
-        return true;
-      });
+      const visible = nodes
+        .filter((n) => {
+          if (state.activeTagFilter && !(n.tags || []).includes(state.activeTagFilter)) return false;
+          if (state.graphSearch) {
+            const q = state.graphSearch.toLowerCase();
+            const logsHay = (n.logs || []).map((lg) => `${lg.title} ${lg.source}`).join(" ");
+            return `${n.title} ${n.recall_note || ""} ${n.summary || ""} ${logsHay} ${(n.tags || []).join(" ")}`.toLowerCase().includes(q);
+          }
+          return true;
+        })
+        .sort((a, b) => (b.total_seconds || 0) - (a.total_seconds || 0));
+
+      const totalSecAll = visible.reduce((acc, n) => acc + (n.total_seconds || 0), 0);
 
       panel.innerHTML = `
         <div class="card-header" style="margin-bottom:4px;">
           <div>
-            <h2>Second Brain (${visible.length} Dot)</h2>
-            <p class="muted small">İncelemek için grafikte veya listede bir Dot seç.</p>
+            <h2>Second Brain (${visible.length} Kavram)</h2>
+            <p class="muted small">
+              ${totalSecAll > 0 ? `Toplam ${fmtDuration(totalSecAll)} bilgi tüketimi · ` : ""}Tükettikçe otomatik büyür. Detay ve tüketim logları için bir Dot seç.
+            </p>
           </div>
         </div>
         ${
           visible.length === 0
-            ? `<div class="muted small">Eşleşen Dot bulunamadı.</div>`
+            ? `<div class="muted small" style="padding:14px 0;line-height:1.6;">
+                 İkinci Beyin arka planda son 14 günün bilgi içerikli tüketimlerini otomatik tarayıp haritalıyor.
+                 Birkaç saniye içinde kavram düğümleri burada belirecek.
+               </div>`
             : visible
-                .map(
-                  (d) => `
+                .map((d) => {
+                  const previewRaw = (d.summary || d.recall_note || "")
+                    .replace(/^#{1,4}\s+.*$/gm, "")
+                    .replace(/^[-*•]\s*/gm, "")
+                    .replace(/\*\*/g, "")
+                    .replace(/\s+/g, " ")
+                    .trim();
+                  const preview = previewRaw.length > 105 ? previewRaw.slice(0, 103) + "…" : previewRaw;
+                  const durLabel = d.total_seconds > 0 ? fmtDuration(d.total_seconds) : "";
+                  const daysBadge = d.days_count > 1 ? `${d.days_count} gün` : formatDayTr(d.last_day || d.day);
+                  return `
               <div class="dot-list-item" data-id="${d.id}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                  <strong style="font-size:13.5px;">${esc(d.title)}</strong>
-                  <span class="type-badge ${esc(d.source_type)}">${esc(TYPE_LABELS[d.source_type] || "Not")}</span>
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+                  <strong style="font-size:13.5px;color:#fff;line-height:1.35;">${esc(d.title)}</strong>
+                  ${durLabel ? `<span class="dot-dur-chip">${esc(durLabel)}</span>` : ""}
                 </div>
-                ${d.recall_note ? `<div class="muted small" style="margin-top:4px;">${esc(d.recall_note.slice(0, 110))}</div>` : ""}
-                <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
-                  ${(d.tags || []).map((t) => `<span class="tag-chip">#${esc(t)}</span>`).join("")}
+                ${preview ? `<div class="muted small" style="margin-top:5px;line-height:1.45;">${esc(preview)}</div>` : ""}
+                <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;align-items:center;">
+                  <span class="type-badge ${esc(d.source_type)}">${esc(TYPE_LABELS[d.source_type] || "Kavram")}</span>
+                  <span class="muted" style="font-size:11px;">${esc(daysBadge)}</span>
+                  ${(d.tags || []).slice(0, 3).map((t) => `<span class="tag-chip">#${esc(t)}</span>`).join("")}
                 </div>
-              </div>`
-                )
+              </div>`;
+                })
                 .join("")
         }`;
 
       panel.querySelectorAll(".dot-list-item").forEach((el) => {
-        el.addEventListener("click", () => selectDot(Number(el.dataset.id)));
+        el.addEventListener("click", () => selectDot(Number(el.dataset.id), true));
       });
       return;
     }
@@ -1637,58 +2235,144 @@
       .map((n) => `<option value="${n.id}">${esc(n.title)}</option>`)
       .join("");
 
+    const linkBadge = (type) => {
+      if (type === "ai") return `<span class="mini-pill ai-link">✨ AI Bağı</span>`;
+      if (type === "manual") return `<span class="mini-pill">Manuel</span>`;
+      return `<span class="mini-pill">Ortak Etiket</span>`;
+    };
+
+    const dayBreakdown = dot.day_breakdown || [];
+    const logsHtml =
+      dayBreakdown.length > 0
+        ? dayBreakdown
+            .map(
+              (grp) => `
+            <div class="dot-day-group">
+              <div class="dot-day-group-head">
+                <div>
+                  <span class="dot-day-label">📅 ${esc(formatDayTr(grp.day))}</span>
+                  <span class="dot-day-dur">${fmtDuration(grp.total_seconds)}</span>
+                </div>
+                <button
+                  class="btn btn-sm btn-ghost dot-jump-day-btn"
+                  data-day="${esc(grp.day)}"
+                  data-start="${esc(grp.logs?.[0]?.start_hhmm || "")}"
+                  data-title="${esc(grp.logs?.[0]?.title || "")}"
+                  title="Bu günün zaman çizelgesi ve loguna git"
+                >
+                  Zaman Çizelgesine Git ↗
+                </button>
+              </div>
+              <div class="dot-day-logs">
+                ${(grp.logs || [])
+                  .map(
+                    (lg) => `
+                  <div class="dot-log-row">
+                    ${
+                      lg.thumbnail_url
+                        ? `<img class="dot-log-thumb" src="${esc(lg.thumbnail_url)}" alt="" loading="lazy" />`
+                        : ""
+                    }
+                    <div class="dot-log-main">
+                      <div class="dot-log-title" title="${esc(lg.title)}">
+                        ${
+                          lg.url
+                            ? `<a href="${esc(lg.url)}" target="_blank" rel="noopener">${esc(lg.title)} ↗</a>`
+                            : esc(lg.title)
+                        }
+                      </div>
+                      <div class="dot-log-meta">
+                        <span class="dot-log-time">${esc(lg.start_hhmm)}${lg.end_hhmm ? `–${esc(lg.end_hhmm)}` : ""}</span>
+                        <span>${fmtDuration(lg.duration_seconds)}</span>
+                        ${lg.source ? `<span>· ${esc(lg.source)}</span>` : ""}
+                      </div>
+                    </div>
+                    <button
+                      class="btn btn-sm btn-ghost dot-jump-log-btn"
+                      data-day="${esc(lg.day)}"
+                      data-start="${esc(lg.start_hhmm || "")}"
+                      data-title="${esc(lg.title)}"
+                      title="Bu tüketimin zaman çizelgesi loguna git"
+                    >
+                      Loga Git →
+                    </button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+            )
+            .join("")
+        : `
+          <div class="dot-day-group">
+            <div class="dot-day-group-head">
+              <div>
+                <span class="dot-day-label">📅 ${esc(formatDayTr(dot.day))}</span>
+                ${dot.total_seconds ? `<span class="dot-day-dur">${fmtDuration(dot.total_seconds)}</span>` : ""}
+              </div>
+              <button class="btn btn-sm btn-ghost dot-jump-day-btn" data-day="${esc(dot.day)}" data-start="" data-title="${esc(dot.title)}">
+                O Güne Git ↗
+              </button>
+            </div>
+          </div>`;
+
     panel.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <button class="btn btn-sm btn-ghost" id="backToDotListBtn">← Tüm Dot'lar</button>
-        <span class="type-badge ${esc(dot.source_type)}">${esc(TYPE_LABELS[dot.source_type] || "Not")}</span>
+        <button class="btn btn-sm btn-ghost" id="backToDotListBtn">← Tüm Kavramlar</button>
+        <span class="type-badge ${esc(dot.source_type)}">${esc(TYPE_LABELS[dot.source_type] || "Kavram")}</span>
       </div>
 
       <div>
-        <h2 style="font-size:17px;line-height:1.3;">${esc(dot.title)}</h2>
-        <div class="muted small" style="margin-top:4px;">
-          ${esc(dot.day)}
-          ${dot.source_url ? ` · <a href="${esc(dot.source_url)}" target="_blank" rel="noopener" style="color:#93c5fd;">Kaynağı aç ↗</a>` : ""}
+        <h2 style="font-size:18px;line-height:1.3;color:#fff;letter-spacing:-0.02em;">${esc(dot.title)}</h2>
+        <div class="dot-stat-strip">
+          ${dot.total_seconds > 0 ? `<span class="dot-stat-pill primary">⏱ ${fmtDuration(dot.total_seconds)}</span>` : ""}
+          <span class="dot-stat-pill">📅 ${dot.days_count || 1} gün</span>
+          ${dot.log_count > 0 ? `<span class="dot-stat-pill">🧾 ${dot.log_count} kayıt</span>` : ""}
         </div>
+        ${
+          (dot.tags || []).length
+            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">${dot.tags
+                .map((t) => `<span class="tag-chip">#${esc(t)}</span>`)
+                .join("")}</div>`
+            : ""
+        }
       </div>
 
       ${
-        dot.recall_note
-          ? `<div class="recall-callout"><strong>Active Recall Notum:</strong><br/>${esc(dot.recall_note)}</div>`
+        dot.summary
+          ? `<div class="dot-knowledge-card">
+               <div class="dot-section-label">📚 Bilgi Notu</div>
+               <div class="dot-knowledge-body">${renderNarrativeMarkdown(dot.summary)}</div>
+             </div>`
           : ""
       }
 
-      <div class="form-group">
-        <label>Active Recall Notunu Düzenle</label>
-        <textarea id="editDotRecall" class="textarea" rows="3">${esc(dot.recall_note || "")}</textarea>
-      </div>
-      <div class="form-group">
-        <label>Özet / Bağlam</label>
-        <textarea id="editDotSummary" class="textarea" rows="2">${esc(dot.summary || "")}</textarea>
-      </div>
-      <div class="form-group">
-        <label>Etiketler (virgülle)</label>
-        <input id="editDotTags" class="input" value="${esc((dot.tags || []).join(", "))}" />
-      </div>
-
-      <div class="btn-group">
-        <button class="btn btn-sm btn-primary" id="saveDotEditsBtn">Değişiklikleri Kaydet</button>
-        <button class="btn btn-sm btn-danger-outline" id="deleteDotBtn">Dot'u Sil</button>
-      </div>
-
-      <div class="divider"></div>
+      ${
+        dot.recall_note
+          ? `<div class="recall-callout"><strong>Kişisel Notum:</strong><br/>${esc(dot.recall_note)}</div>`
+          : ""
+      }
 
       <div>
-        <div class="card-label" style="margin-bottom:8px;">Bağlantılı Dot'lar (${connected.length})</div>
+        <div class="card-label" style="margin-bottom:8px;">🕒 Tüketim Geçmişi &amp; Loglar</div>
+        <div class="dot-logs-stack">${logsHtml}</div>
+      </div>
+
+      <div>
+        <div class="card-label" style="margin-bottom:8px;">🔗 Bağlantılı Dot'lar (${connected.length})</div>
         <div class="mini-list">
           ${
             connected.length === 0
-              ? `<div class="muted small">Henüz bağlantılı Dot yok.</div>`
+              ? `<div class="muted small">Henüz bağlantılı Dot yok. Yeni içerikler tükettikçe AI anlamsal bağlar kuracak.</div>`
               : connected
                   .map(
                     (c) => `
-                <div class="mini-row" style="cursor:pointer;" data-jump="${c.dot.id}">
-                  <div class="mini-row-title">● ${esc(c.dot.title)}</div>
-                  <span class="mini-pill">${esc(c.type === "manual" ? "Manuel" : "Ortak Etiket")}</span>
+                <div class="mini-row dot-link-row" style="cursor:pointer;" data-jump="${c.dot.id}">
+                  <div style="min-width:0;">
+                    <div class="mini-row-title">● ${esc(c.dot.title)}</div>
+                    ${c.reason ? `<div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(c.reason)}</div>` : ""}
+                  </div>
+                  ${linkBadge(c.type)}
                 </div>`
                   )
                   .join("")
@@ -1699,7 +2383,7 @@
       ${
         linkableOptions
           ? `
-        <div style="display:flex;gap:6px;margin-top:6px;">
+        <div style="display:flex;gap:6px;margin-top:2px;">
           <select id="linkTargetSelect" class="input" style="flex:1;">
             <option value="">Başka bir Dot ile bağla...</option>
             ${linkableOptions}
@@ -1708,12 +2392,42 @@
         </div>`
           : ""
       }
+
+      <details class="quiet-details dot-edit-details">
+        <summary class="quiet-summary" style="padding:10px 12px;font-size:13px;">
+          <span>✎ Notu Düzenle veya Kişisel Not Ekle</span>
+        </summary>
+        <div class="quiet-body" style="padding:12px;">
+          <div class="form-group">
+            <label>Bilgi Notu (Markdown destekli)</label>
+            <textarea id="editDotSummary" class="textarea" rows="5">${esc(dot.summary || "")}</textarea>
+          </div>
+          <div class="form-group">
+            <label>Kişisel Notum</label>
+            <textarea id="editDotRecall" class="textarea" rows="2">${esc(dot.recall_note || "")}</textarea>
+          </div>
+          <div class="form-group">
+            <label>Etiketler (virgülle)</label>
+            <input id="editDotTags" class="input" value="${esc((dot.tags || []).join(", "))}" />
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-sm btn-primary" id="saveDotEditsBtn">Kaydet</button>
+            <button class="btn btn-sm btn-danger-outline" id="deleteDotBtn">Dot'u Sil</button>
+          </div>
+        </div>
+      </details>
     `;
 
-    $("#backToDotListBtn").addEventListener("click", () => selectDot(null));
+    $("#backToDotListBtn").addEventListener("click", () => selectDot(null, false));
 
     panel.querySelectorAll("[data-jump]").forEach((el) => {
-      el.addEventListener("click", () => selectDot(Number(el.dataset.jump)));
+      el.addEventListener("click", () => selectDot(Number(el.dataset.jump), true));
+    });
+
+    panel.querySelectorAll(".dot-jump-day-btn, .dot-jump-log-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        jumpToConsumptionLog(btn.dataset.day, btn.dataset.start, btn.dataset.title);
+      });
     });
 
     $("#saveDotEditsBtn").addEventListener("click", async () => {
@@ -1727,7 +2441,7 @@
           }),
         });
         showToast("Dot güncellendi");
-        await loadGraph();
+        await loadGraph(false);
       } catch (err) {
         showToast(err.message);
       }
@@ -1739,7 +2453,7 @@
         await api(`/api/dots/${dot.id}`, { method: "DELETE" });
         state.selectedDotId = null;
         showToast("Dot silindi");
-        await Promise.all([loadGraph(), pollStatus()]);
+        await Promise.all([loadGraph(false), pollStatus()]);
       } catch (err) {
         showToast(err.message);
       }
@@ -1756,7 +2470,7 @@
             body: JSON.stringify({ source_id: dot.id, target_id: targetId }),
           });
           showToast("Dot bağlantısı kuruldu");
-          await loadGraph();
+          await loadGraph(false);
         } catch (err) {
           showToast(err.message);
         }
@@ -1786,6 +2500,7 @@
   async function loadSettings() {
     const s = await api("/api/settings");
     state.settings = s;
+    $("#setUserName").value = s.user_name || "";
     $("#setPollInterval").value = s.poll_interval_sec ?? 5;
     $("#setIdleThreshold").value = s.idle_threshold_sec ?? 120;
     $("#setPrivacyApps").value = (s.privacy_apps || []).join(", ");
@@ -1986,17 +2701,8 @@
       if (e.key === "Enter") saveIntention();
     });
 
-    // Save Reflection
-    $("#saveReflectionBtn").addEventListener("click", async () => {
-      await api("/api/reflection", {
-        method: "POST",
-        body: JSON.stringify({ day: state.selectedDay, reflection: $("#reflectionTextarea").value }),
-      });
-      showToast("Gün sonu notu kaydedildi");
-    });
-
     // Run AI Deep Analysis
-    $("#runAiBtn").addEventListener("click", async () => {
+    $("#runAiBtn")?.addEventListener("click", async () => {
       const btn = $("#runAiBtn");
       btn.disabled = true;
       btn.textContent = "Analiz ediliyor...";
@@ -2016,14 +2722,12 @@
       }
     });
 
-    // Dot Modal
-    $("#openQuickDotModalBtn").addEventListener("click", () => openDotModal());
-    $("#graphAddDotBtn").addEventListener("click", () => openDotModal());
-    $("#closeDotModalBtn").addEventListener("click", closeDotModal);
-    $("#cancelDotModalBtn").addEventListener("click", closeDotModal);
-    $("#dotModalBackdrop").addEventListener("click", closeDotModal);
+    // Dot Modal (still usable from Timeline clip "+ Dot" if desired)
+    $("#closeDotModalBtn")?.addEventListener("click", closeDotModal);
+    $("#cancelDotModalBtn")?.addEventListener("click", closeDotModal);
+    $("#dotModalBackdrop")?.addEventListener("click", closeDotModal);
 
-    $("#dotModalForm").addEventListener("submit", async (e) => {
+    $("#dotModalForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
         await api("/api/dots", {
@@ -2043,18 +2747,111 @@
         closeDotModal();
         showToast("Yeni Dot eklendi!");
         await Promise.all([loadDay(state.selectedDay), pollStatus()]);
-        if (state.currentView === "graph") await loadGraph();
+        if (state.currentView === "graph") await loadGraph(false);
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Graph search & reset
-    $("#graphSearchInput").addEventListener("input", (e) => {
+    // Graph search, fit-to-view & quiet automatic background sync trigger
+    $("#graphSearchInput")?.addEventListener("input", (e) => {
       state.graphSearch = e.target.value.trim();
       renderGraphInspector();
     });
-    $("#resetGraphBtn").addEventListener("click", () => graphEngine.resetCamera());
+    $("#resetGraphBtn")?.addEventListener("click", () => graphEngine.fitToView());
+    $("#graphAutoSyncPill")?.addEventListener("click", async () => {
+      try {
+        await api("/api/graph/sync", { method: "POST", body: JSON.stringify({ force: false }) });
+        showToast("Arka plan Second Brain senkronu kontrol ediliyor...");
+        await pollStatus();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Odak & Plan — Focus Bottle target, intention/reward & daily tasks
+    const saveBottleTarget = async (mins) => {
+      const m = Math.max(30, Math.min(720, Number(mins || 240)));
+      try {
+        await api("/api/plan", {
+          method: "PUT",
+          body: JSON.stringify({ day: state.selectedDay, target_minutes: m }),
+        });
+        await loadPlan(state.selectedDay);
+        showToast(`Günlük odak hedefin ${fmtHoursMin(m)} olarak güncellendi`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+
+    $$("#goalPresetPills .pill").forEach((pill) => {
+      pill.addEventListener("click", () => saveBottleTarget(Number(pill.dataset.mins)));
+    });
+
+    $("#planTargetSlider")?.addEventListener("input", (e) => {
+      const m = Number(e.target.value || 240);
+      if ($("#planTargetLabel")) $("#planTargetLabel").textContent = fmtHoursMin(m);
+      $$("#goalPresetPills .pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.mins) === m));
+    });
+    $("#planTargetSlider")?.addEventListener("change", (e) => saveBottleTarget(Number(e.target.value || 240)));
+
+    const savePlanMeta = async () => {
+      try {
+        const intention = $("#planIntentionInput")?.value || "";
+        const reward_note = $("#planRewardInput")?.value || "";
+        await api("/api/plan", {
+          method: "PUT",
+          body: JSON.stringify({ day: state.selectedDay, intention, reward_note }),
+        });
+        if ($("#intentionInput")) $("#intentionInput").value = intention;
+        await loadPlan(state.selectedDay);
+        showToast("Günün odak planı kaydedildi ✓");
+      } catch (err) {
+        showToast(err.message);
+      }
+    };
+    $("#savePlanMetaBtn")?.addEventListener("click", savePlanMeta);
+    $("#planIntentionInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") savePlanMeta();
+    });
+    $("#planRewardInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") savePlanMeta();
+    });
+
+    $("#addTaskForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const titleInput = $("#newTaskTitle");
+      const title = (titleInput?.value || "").trim();
+      if (!title) return;
+      try {
+        await api("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            day: state.selectedDay,
+            title,
+            category: $("#newTaskCategory")?.value || "study",
+            target_minutes: Number($("#newTaskMinutes")?.value || 0),
+          }),
+        });
+        titleInput.value = "";
+        await loadPlan(state.selectedDay);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#carryOverTasksBtn")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/tasks/carry-over", {
+          method: "POST",
+          body: JSON.stringify({ day: state.selectedDay }),
+        });
+        showToast(`${res.copied || 0} görev bugüne taşındı`);
+        await loadPlan(state.selectedDay);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
 
     // Settings save
     $("#saveSettingsBtn").addEventListener("click", async () => {
@@ -2062,6 +2859,7 @@
         await api("/api/settings", {
           method: "PUT",
           body: JSON.stringify({
+            user_name: $("#setUserName").value.trim(),
             poll_interval_sec: Number($("#setPollInterval").value || 5),
             idle_threshold_sec: Number($("#setIdleThreshold").value || 120),
             privacy_apps: splitCsv($("#setPrivacyApps").value),

@@ -28,7 +28,7 @@ DEEP_FOCUS_APPS = {
 
 COMMUNICATION_APPS = {
     "slack", "messages", "whatsapp", "telegram", "discord", "mail", "spark",
-    "zoom", "zoom.us", "microsoft teams", "facetime",
+    "zoom", "zoom.us", "microsoft teams", "facetime", "telefon",
 }
 
 LEARNING_DOMAINS = {
@@ -637,6 +637,10 @@ def analyze_day(day_str: str) -> Dict[str, Any]:
     day_story = _build_day_story(sessions, timeline["topic_blocks"], active_total, ai_story)
     reflection = db.get_reflection(day_str)
 
+    day_dots = [d for d in existing_dots if d.get("day") == day_str]
+    review_dots = day_dots + [d for d in existing_dots if d.get("day") != day_str and not d.get("recall_mastered")][:6]
+    pending_flashcards = sum(1 for d in day_dots if not d.get("recall_mastered"))
+
     return {
         "day": day_str,
         "summary": {
@@ -654,10 +658,12 @@ def analyze_day(day_str: str) -> Dict[str, Any]:
             "drift_count": len(drift_incidents),
             "switches_per_hour": switches_per_hour,
             "session_count": len(non_idle_sessions),
-            "pending_recall_count": sum(1 for c in top_candidates if c["status"] == "pending"),
+            "pending_recall_count": pending_flashcards if day_dots else sum(1 for c in top_candidates if c["status"] == "pending"),
             "youtube_seconds": youtube_analysis["total_seconds"],
         },
         "day_story": day_story,
+        "day_dots": day_dots,
+        "review_dots": review_dots,
         "activity_breakdown": activity_breakdown,
         "app_breakdown": timeline["app_breakdown"],
         "timeline": timeline,
@@ -692,8 +698,10 @@ TRACK_COLORS = {
     "reddit": "#f97316",
     "Google Chrome": "#3b82f6",
     "Safari": "#0ea5e9",
-    "WhatsApp": "#22c55e",
-    "Slack": "#c084fc",
+    "WhatsApp": "#30d158",
+    "FaceTime": "#30d158",
+    "Telefon": "#30d158",
+    "Slack": "#bf5af2",
     "Discord": "#818cf8",
     "Spotify": "#1db954",
     "Preview": "#fbbf24",
@@ -1325,10 +1333,13 @@ def _hydrate_ai_chapters(
     all_clips: List[Dict[str, Any]],
     topic_overrides: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Turns AI-generated big-picture chapters into full Story Track blocks with matching child clips."""
+    """Turns AI-generated big-picture chapters into full Story Track blocks with matching child clips.
+    Automatically appends any newer live clips recorded AFTER the last AI chapter so live data never disappears!
+    """
     overrides = topic_overrides or {}
     ordered_clips = sorted(all_clips, key=lambda c: c["start_sec"])
     blocks: List[Dict[str, Any]] = []
+    covered_clip_ids = set()
 
     for idx, ch in enumerate(ai_chapters):
         s_sec = _hhmm_to_sec(ch.get("start_hhmm", "00:00"))
@@ -1339,17 +1350,22 @@ def _hydrate_ai_chapters(
         meta = TOPIC_CATALOG.get(cat, TOPIC_CATALOG["web"])
         color = (ch.get("color") or "").strip() or meta["color"]
 
-        # Collect all real clips whose midpoint or overlap falls in this chapter
-        matched = [
-            c for c in ordered_clips
-            if c["end_sec"] > s_sec - 60 and c["start_sec"] < e_sec + 60
-        ]
-        if matched:
-            s_sec = min(s_sec, matched[0]["start_sec"])
-            e_sec = max(e_sec, matched[-1]["end_sec"])
+        # Match clips whose midpoint falls inside [s_sec, e_sec] (or overlap >= 50%) so boundary clips don't inflate duration!
+        matched = []
+        for c in ordered_clips:
+            c_mid = (c["start_sec"] + c["end_sec"]) / 2.0
+            overlap = min(e_sec, c["end_sec"]) - max(s_sec, c["start_sec"])
+            c_dur = max(1, c["end_sec"] - c["start_sec"])
+            if (s_sec <= c_mid <= e_sec) or (overlap >= c_dur * 0.5):
+                matched.append(c)
+                covered_clip_ids.add(c["clip_id"])
 
-        # Union active seconds
-        ivs = sorted((c["start_sec"], c["end_sec"]) for c in matched if c["end_sec"] > c["start_sec"])
+        # Clamp each clip's contribution to [s_sec, e_sec] so active_seconds NEVER exceeds the block's own span!
+        ivs = sorted(
+            (max(s_sec, c["start_sec"]), min(e_sec, c["end_sec"]))
+            for c in matched
+            if min(e_sec, c["end_sec"]) > max(s_sec, c["start_sec"])
+        )
         active_sec = 0
         if ivs:
             cs, ce = ivs[0]
@@ -1362,6 +1378,7 @@ def _hydrate_ai_chapters(
             active_sec += ce - cs
         if active_sec <= 0:
             active_sec = max(60, e_sec - s_sec)
+        active_sec = min(active_sec, max(60, e_sec - s_sec))
 
         sites: List[str] = []
         for c in matched:
@@ -1395,6 +1412,15 @@ def _hydrate_ai_chapters(
                 "is_ai": True,
             }
         )
+
+    # CRITICAL: Append any uncovered clips recorded AFTER the last AI chapter (or in large uncovered gaps)
+    # so live activity after an earlier AI summary NEVER disappears from the calendar!
+    if blocks:
+        last_ai_end = max(b["end_sec"] for b in blocks)
+        newer_clips = [c for c in ordered_clips if c["start_sec"] >= last_ai_end - 60 and c["clip_id"] not in covered_clip_ids]
+        if newer_clips:
+            extra_blocks = _build_big_picture_chapters(newer_clips, overrides)
+            blocks.extend(extra_blocks)
 
     # Guarantee zero visual overlap on the Story Track
     blocks.sort(key=lambda b: b["start_sec"])
@@ -1640,16 +1666,25 @@ def _build_day_story(
                 }
             )
 
-    # Content-first Attention Topics (AI-provided if available, else rolled up from big-picture topic_blocks)
+    # Content-first Attention Topics (>= 20 min threshold to eliminate 1-2 min noise!)
     ai_topics = ai_story.get("attention_topics") or []
     attention_topics: List[Dict[str, Any]] = []
+    min_topic_sec = 1200 if active_total >= 3600 else 600  # 20 min threshold on normal days
 
     if ai_topics:
-        tot_t = max(1, sum(max(60, int(t.get("minutes", 1)) * 60) for t in ai_topics))
-        for t in ai_topics[:8]:
+        filtered_ai = [t for t in ai_topics if int(t.get("minutes", 0)) * 60 >= min_topic_sec]
+        if not filtered_ai:
+            filtered_ai = sorted(ai_topics, key=lambda x: -int(x.get("minutes", 0)))[:4]
+        filtered_ai.sort(key=lambda x: -int(x.get("minutes", 0)))
+        tot_t = max(1, sum(max(60, int(t.get("minutes", 1)) * 60) for t in filtered_ai))
+        for t in filtered_ai[:8]:
             sec = max(60, int(t.get("minutes", 1)) * 60)
             cat = (t.get("category") or "web").strip().lower()
             meta = TOPIC_CATALOG.get(cat, TOPIC_CATALOG["web"])
+            raw_ranges = t.get("time_ranges") or []
+            if isinstance(raw_ranges, str):
+                raw_ranges = [r.strip() for r in raw_ranges.split(",") if r.strip()]
+            time_ranges = [str(r).strip() for r in raw_ranges if str(r).strip()][:5]
             attention_topics.append(
                 {
                     "title": str(t.get("title") or meta["label"]).strip(),
@@ -1659,12 +1694,15 @@ def _build_day_story(
                     "seconds": sec,
                     "pct": round((sec / tot_t) * 100),
                     "detail": str(t.get("detail") or "").strip(),
+                    "time_ranges": time_ranges,
                     "block_key": "",
                 }
             )
     else:
-        # Roll up big-picture topic_blocks cleanly (skip tiny <3 min unless few blocks)
-        meaningful = [b for b in topic_blocks if b["active_seconds"] >= 180] or topic_blocks
+        # Roll up big-picture topic_blocks cleanly with >= 20 min threshold
+        meaningful = [b for b in topic_blocks if b["active_seconds"] >= min_topic_sec]
+        if not meaningful:
+            meaningful = [b for b in topic_blocks if b["active_seconds"] >= 300] or topic_blocks
         tot_b = max(1, sum(b["active_seconds"] for b in meaningful))
         sorted_b = sorted(meaningful, key=lambda b: -b["active_seconds"])
         for b in sorted_b[:7]:
@@ -1680,7 +1718,8 @@ def _build_day_story(
                     "category": b.get("topic_id") or "web",
                     "seconds": b["active_seconds"],
                     "pct": round((b["active_seconds"] / tot_b) * 100),
-                    "detail": f"{b['start_hhmm']}–{b['end_hhmm']}" + (f" · {sites_str}" if sites_str else ""),
+                    "detail": sites_str,
+                    "time_ranges": [f"{b['start_hhmm']}–{b['end_hhmm']}"],
                     "block_key": b["block_key"],
                 }
             )
@@ -1860,7 +1899,7 @@ def _build_multitrack_timeline(
             return []
         ordered = sorted(clips_list, key=lambda c: c["start_sec"])
         merged_clips: List[Dict[str, Any]] = []
-        call_track = track_id in ("facetime", "zoom", "discord", "whatsapp", "microsoft_teams")
+        call_track = track_id in ("facetime", "telefon", "zoom", "discord", "whatsapp", "microsoft_teams")
         # On streaming/AI/dev/call apps, brief alt-tabs shouldn't chop one continuous session into 20 tiny boxes
         continuous_track = call_track or track_id in (
             "kick", "twitch", "gemini", "chatgpt", "claude",
@@ -1933,7 +1972,7 @@ def _build_multitrack_timeline(
         t["clips"] = _coalesce_track_clips(t["clips"], t["track_id"])
         t["total_seconds"] = (
             max(raw_active, _clips_union_sec(t["clips"]))
-            if t["track_id"] in ("kick", "twitch", "facetime", "zoom", "discord", "whatsapp")
+            if t["track_id"] in ("kick", "twitch", "facetime", "telefon", "zoom", "discord", "whatsapp")
             else raw_active
         )
         coalesced_all_clips.extend(t["clips"])
@@ -2179,62 +2218,176 @@ def _call_llm(prompt: str, expect_json: bool = False, timeout: int = 30) -> Dict
         }
 
     if provider == "gemini":
-        is_vertex_express = api_key.startswith("AQ.")
         candidates = (
             [custom_model]
             if custom_model
-            else ["gemini-2.5-flash", "gemini-2.0-flash-001", "gemini-2.0-flash", "gemini-1.5-flash"]
+            else ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"]
         )
+        # Always try Google AI Studio (generativelanguage.googleapis.com) first — supports BOTH AIza... and AQ.... keys!
+        # Only fall back to Vertex AI Express (aiplatform.googleapis.com) if AI Studio returns 403/400 blocked.
+        endpoints = [
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent",
+        ]
         last_err = ""
-        for model in candidates:
-            if is_vertex_express:
-                # Google Vertex AI Express Mode: global endpoint + x-goog-api-key header (avoids URL encoding bugs)
-                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
-            else:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            headers = {
-                "Content-Type": "application/json",
-                "x-goog-api-key": api_key,
-            }
-            payload: Dict[str, Any] = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            }
-            if expect_json:
-                payload["generationConfig"] = {
-                    "responseMimeType": "application/json",
-                    "temperature": 0.25,
+        for ep_tpl in endpoints:
+            ep_blocked = False
+            for model in candidates:
+                url = ep_tpl.format(model=model)
+                headers = {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
                 }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    cands = data.get("candidates") or []
-                    if not cands:
-                        return {"ok": False, "error": "Gemini boş yanıt döndürdü."}
-                    parts = (cands[0].get("content") or {}).get("parts") or []
-                    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-                    if not text:
-                        return {"ok": False, "error": "Gemini metin çıktısı üretmedi."}
-                    return {"ok": True, "text": text, "model": model}
-            except urllib.error.HTTPError as he:
-                msg = _extract_http_error(he)
-                last_err = msg
-                if he.code == 404 and not custom_model:
-                    continue
-                if he.code in (400, 401, 403) and ("API key" in msg or "API_KEY" in msg or "invalid" in msg.lower()):
-                    return {
-                        "ok": False,
-                        "error": f"Gemini API anahtarı reddedildi ({msg}).",
+                payload: Dict[str, Any] = {
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                }
+                if expect_json:
+                    payload["generationConfig"] = {
+                        "responseMimeType": "application/json",
+                        "temperature": 0.25,
                     }
-                return {"ok": False, "error": f"Gemini hatası ({model}): {msg}"}
-            except Exception as exc:
-                return {"ok": False, "error": f"Gemini bağlantı hatası: {exc}"}
-        return {"ok": False, "error": f"Gemini modeli bulunamadı: {last_err}"}
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        cands = data.get("candidates") or []
+                        if not cands:
+                            return {"ok": False, "error": "Gemini boş yanıt döndürdü."}
+                        parts = (cands[0].get("content") or {}).get("parts") or []
+                        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                        if not text:
+                            return {"ok": False, "error": "Gemini metin çıktısı üretmedi."}
+                        return {"ok": True, "text": text, "model": model}
+                except urllib.error.HTTPError as he:
+                    msg = _extract_http_error(he)
+                    last_err = msg
+                    if he.code == 402 or "prepayment credits are depleted" in msg.lower():
+                        return {
+                            "ok": False,
+                            "error": (
+                                "Bu Google AI Studio projesinin ön ödemeli kredisi tükenmiş (HTTP 402). "
+                                "Çözüm: 1) https://ai.studio/projects üzerinden faturalandırma/kredi ekle veya yeni ücretsiz (Free Tier) proje anahtarı al, "
+                                "2) ya da Ayarlar'dan ücretsiz Groq API veya tamamen lokal Ollama seç."
+                            ),
+                        }
+                    if he.code == 429:
+                        return {"ok": False, "error": f"Gemini hız/kota sınırı aşıldı (HTTP 429): {msg}"}
+                    if he.code == 404 and not custom_model:
+                        continue
+                    if he.code == 403 and "blocked" in msg.lower():
+                        ep_blocked = True
+                        break
+                    if he.code in (400, 401, 403) and ("API key" in msg or "API_KEY" in msg or "invalid" in msg.lower()):
+                        ep_blocked = True
+                        break
+                    return {"ok": False, "error": f"Gemini hatası ({model}): {msg}"}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Gemini bağlantı hatası: {exc}"}
+            if not ep_blocked:
+                break
+        return {"ok": False, "error": f"Gemini isteği başarısız oldu: {last_err}"}
+
+    if provider == "groq":
+        candidates = (
+            [custom_model]
+            if custom_model
+            else ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        )
+        # If none of the static defaults exist later, dynamically discover active chat models from Groq
+        def _discover_groq_models() -> List[str]:
+            try:
+                mreq = urllib.request.Request(
+                    "https://api.groq.com/openai/v1/models",
+                    headers={"Authorization": f"Bearer {api_key}", "User-Agent": "Lucid/1.0"},
+                )
+                with urllib.request.urlopen(mreq, timeout=10) as mr:
+                    mdata = json.loads(mr.read().decode("utf-8"))
+                skip_kw = ("whisper", "guard", "orpheus", "safeguard", "tts", "audio", "embed")
+                return [
+                    m["id"]
+                    for m in mdata.get("data", [])
+                    if isinstance(m, dict) and m.get("id") and not any(sk in m["id"].lower() for sk in skip_kw)
+                ]
+            except Exception:
+                return []
+
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        tried = set()
+        queue = list(candidates)
+        discovered = False
+        last_err = ""
+
+        while queue:
+            model = queue.pop(0)
+            if model in tried:
+                continue
+            tried.add(model)
+
+            for use_json_fmt in ([True, False] if expect_json else [False]):
+                payload = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": "Kısa, net ve Türkçe yanıt ver."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.3 if expect_json else 0.6,
+                    "max_tokens": 6000,
+                }
+                if use_json_fmt:
+                    payload["response_format"] = {"type": "json_object"}
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {api_key}",
+                        "User-Agent": "Lucid/1.0",
+                    },
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        msg_obj = data["choices"][0]["message"]
+                        text = (msg_obj.get("content") or "").strip()
+                        # Strip closed or unclosed reasoning tags like <think>...</think>
+                        text = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
+                        if "<think>" in text:
+                            text = text.split("<think>", 1)[0].strip()
+                        if not text:
+                            last_err = f"{model} boş yanıt döndürdü"
+                            if use_json_fmt:
+                                continue
+                            break
+                        if expect_json:
+                            m_j = re.search(r"\{[\s\S]*\}", text)
+                            try:
+                                json.loads(m_j.group(0) if m_j else text)
+                            except Exception:
+                                last_err = f"{model} geçersiz/eksik JSON döndürdü"
+                                if use_json_fmt:
+                                    continue
+                                break
+                        return {"ok": True, "text": text, "model": f"groq/{model}"}
+                except urllib.error.HTTPError as he:
+                    msg = _extract_http_error(he)
+                    last_err = msg
+                    if he.code == 400 and use_json_fmt:
+                        continue
+                    if he.code in (404, 413, 429) and not custom_model:
+                        if not queue and not discovered:
+                            discovered = True
+                            queue.extend(_discover_groq_models())
+                        break
+                    return {"ok": False, "error": f"Groq hatası ({model}): {msg}"}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Groq bağlantı hatası: {exc}"}
+        return {"ok": False, "error": f"Groq isteği tamamlanamadı: {last_err}"}
 
     if provider == "ollama":
         model = custom_model or "qwen2.5:7b"
@@ -2342,12 +2495,31 @@ def run_ai_deep_analysis(day_str: str) -> Dict[str, Any]:
     return {"ok": True, "analysis": res["text"], "model": res.get("model", "")}
 
 
+_AI_REDACT_MARKERS = (
+    "porn", "xxx", "chaturbate", "redgifs", "jav", "hentai", "xvideos", "xnxx",
+    "onlyfans", "myfans", "candy.ai", "candyai", "candynetwork", "datingoasis",
+    "truematch", "joi.com", "twinrdengine", "go2cloud", "nsfw", "erotic",
+    "sex", "nude", "camgirl", "stripchat", "bongacams", "xhamster",
+)
+
+
+def _sanitize_for_ai(src: str, title: str) -> Tuple[str, str]:
+    """Masks private/adult/ad-redirect domains before sending any digest to external LLMs
+    (protects user privacy AND prevents LLM safety refusals / empty responses).
+    """
+    low = f"{src} {title}".lower()
+    if any(m in low for m in _AI_REDACT_MARKERS):
+        return ("ozel-gezinti", "Kişisel / Özel Gezinti")
+    return (src, title)
+
+
 def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
-    """Reads the entire day's chronological activity stream and uses Gemini/OpenAI to group it into
-    4-10 BIG, cohesive, human-readable Turkish Story Chapters (e.g. '📜 Şiir ve Edebiyat').
+    """Reads the ENTIRE day's chronological activity stream and uses AI to generate:
+    1) Detailed, specific, chronological hour-by-hour Turkish narrative (naming real videos/subjects/projects!)
+    2) Rolled-up >= 20 min attention_topics with exact clock intervals
+    3) 4-10 big clean calendar chapters covering the entire day up to the latest active minute.
     """
     day = analyze_day(day_str)
-    # Build a compact chronological activity digest from coalesced clips across ALL apps/sites
     all_clips: List[Dict[str, Any]] = []
     for tr in day.get("timeline", {}).get("app_tracks", []):
         if tr.get("kind") == "audio":
@@ -2358,18 +2530,38 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
     if not all_clips:
         return {"ok": False, "error": "Analiz edilecek aktivite kaydı yok."}
 
-    # Keep top ~100 most informative items (skip microscopic <15s noise if very dense)
-    filtered = [c for c in all_clips if c["duration_seconds"] >= 20] or all_clips
-    if len(filtered) > 110:
-        # Keep longest + evenly sampled items while preserving chronological order
-        step = max(1, len(filtered) // 100)
-        filtered = filtered[::step][:105]
+    # Deduplicate/compress rapid private/ad lines and ensure EVERY active hour of the day is represented!
+    meaningful = [c for c in all_clips if c["duration_seconds"] >= 20] or all_clips
+    by_hour: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for c in meaningful:
+        h = int(c["start_sec"] // 3600)
+        by_hour[h].append(c)
+
+    selected: List[Dict[str, Any]] = []
+    per_hour_budget = max(4, min(9, 65 // max(1, len(by_hour))))
+    for h in sorted(by_hour.keys()):
+        h_clips = by_hour[h]
+        if len(h_clips) <= per_hour_budget:
+            selected.extend(h_clips)
+        else:
+            top_h = sorted(h_clips, key=lambda x: -x["duration_seconds"])[:per_hour_budget]
+            top_h.sort(key=lambda x: x["start_sec"])
+            selected.extend(top_h)
 
     lines = []
-    for c in filtered:
+    prev_redacted = False
+    for c in selected[:70]:
         dur_m = max(1, round(c["duration_seconds"] / 60))
-        src = c.get("domain") or c.get("app_name") or ""
-        lines.append(f"{c['start_hhmm']}-{c['end_hhmm']} ({dur_m}dk) [{src}] {c['title'][:75]}")
+        raw_src = c.get("domain") or c.get("app_name") or ""
+        raw_title = c["title"][:72]
+        src, title = _sanitize_for_ai(raw_src, raw_title)
+        if src == "ozel-gezinti":
+            if prev_redacted:
+                continue
+            prev_redacted = True
+        else:
+            prev_redacted = False
+        lines.append(f"{c['start_hhmm']}-{c['end_hhmm']} ({dur_m}dk) [{src}] {title}")
 
     story_meta = day.get("day_story") or {}
     bounds_info = (
@@ -2384,22 +2576,39 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
         )
         bounds_info += f", offline aralıklar: {gaps_txt}"
 
+    settings = db.get_all_settings()
+    user_name = (settings.get("user_name") or "").strip()
+    name_instruction = (
+        f"Kullanıcının adı **{user_name}**. Özete samimi şekilde adıyla başla (ör. '{user_name}, bugün...') ve baştan sona 2. tekil şahıs 'sen' diliyle konuş ('yaptın, izledin, çalıştın'). Asla soğuk 3. şahıs raporu ('yaptı, izledi') gibi yazma!\n"
+        if user_name
+        else "Baştan sona samimi 2. tekil şahıs 'sen' diliyle konuş ('başladın, çalıştın, izledin'). Asla soğuk 3. şahıs raporu ('yaptı, izledi') gibi yazma!\n"
+    )
+
     prompt = (
-        f"Aşağıda kullanıcının {day_str} günündeki kronolojik bilgisayar/tarayıcı/YouTube geçmişi var ({bounds_info}).\n"
-        "Senden 3 şey istiyorum — hepsinde amaç 'şu kadar Chrome kullandın' yerine **içeriğe bakarak kullanıcının gününü gerçekten nasıl geçirdiğini** net, sade ve akıcı bir şekilde anlatmak:\n\n"
-        "1) 'narrative': 2-3 cümlelik akıcı, samimi, okunabilir Türkçe gün özeti (ne zaman başladı/bitti, ne zaman offline oldu, vaktini asıl hangi konulara ayırdı).\n"
-        "2) 'attention_topics': Günün TÜM içeriğini konulara göre toplayan 3-7 maddelik liste (ör. günün farklı saatlerinde araba videoları izlediyse tek satırda 'Araba İnceleme Videoları' + toplam dakika, 'Matematik & Ders Videoları', 'Şiir ve Edebiyat', 'FaceTime Görüşmesi' gibi). Her öğe: {title, icon, minutes, category, detail}.\n"
-        "3) 'chapters': Günü kronolojik olarak **en fazla 4 ile 9 arasında BÜYÜK, BÜTÜN KONU BLOĞUNA** ayır. "
-        "Küçük 2-3 dakikalık aramaları, farklı siteleri ve YouTube videolarını ortak konusuna göre TEK BÜYÜK BLOKTA birleştir "
-        "(Örn: Antoloji + divan edebiyatı + YouTube Hayati İnanç = '📜 Şiir ve Edebiyat'; bol.com + Amazon + YouTube PS4 = '🎮 PS4 Oyun Araştırması'). "
-        "Arada 15+ dk gerçek boşluk varsa orada bloğu kes, saat aralıkları çakışmasın.\n\n"
-        "'category' alanı şunlardan biri olmalı: gaming, shopping, coding, ai, study, social, video, communication, music, web\n\n"
-        "Yalnızca şu JSON formatında yanıt ver:\n"
-        '{"narrative": "...", "attention_topics": [{"title": "Şiir ve Edebiyat", "icon": "📜", "minutes": 75, "category": "study", "detail": "Antoloji, divan edebiyatı ve YouTube sohbetleri"}], "chapters": [{"start_hhmm": "12:55", "end_hhmm": "13:16", "title": "📜 Şiir ve Müzik", "summary": "Kısa 1 cümle özet", "category": "study"}]}\n\n'
+        f"Aşağıda kullanıcının {day_str} günündeki kronolojik bilgisayar/tarayıcı/YouTube/FaceTime/Telefon geçmişi var ({bounds_info}).\n"
+        + name_instruction
+        + "Senden 3 şey istiyorum — KESİNLİKLE genel geçer, yuvarlak başlıklar ('Sosyal Medya & İletişim', 'Video & Eğlence', 'Geliştirme & AI Araçları', 'Akademik Çalışma', 'çeşitli içerikler') KULLANMA! "
+        "Verideki GERÇEK konular, kişiler (ör. Abim), video/dizi adları, ders adları ve projeleri DOĞRUDAN ANA BAŞLIK yap:\n\n"
+        "1) 'narrative': ChatGPT tarzı okunaklı **Markdown** formatında, saat saat ve DETAYLI bir Türkçe gün özeti (150–260 kelime):\n"
+        "   - Kısa 1 cümlelik samimi girişle başla.\n"
+        "   - Günü 2 veya 3 kısa alt başlığa böl (`### 🌅 Sabah & Öğle`, `### ☀️ Öğleden Sonra`, `### 🌙 Akşam`).\n"
+        "   - Altlarında madde işaretleriyle (`- `) her büyük bloğu anlat; saat aralıklarını ve süreleri kalın yaz: `- **12:48–14:20 (1 sa 32 dk):** ...`\n"
+        "   - Gerçek ders, proje, kişi, video ve kanal adlarını `**kalın**` vurgula. Günün SON SAATİNE kadar eksiksiz kapsa.\n\n"
+        "2) 'attention_topics': Pasta grafiği için günün içeriğini ÖZGÜN, SOMUT KONULARA göre toplayan liste:\n"
+        "   - 'title' alanı DOĞRUDAN spesifik içerik olsun! Örnek İYİ başlıklar: 'Abimle FaceTime Görüşmeleri', 'Instagram & X Akışı', 'Lineer Cebir (Sowiso & Brightspace)', 'Altın Fiyatları & Cihat Çiçek', 'Lucid Projesi & GitHub', 'Kanal D / TRT & Legend of Korra'.\n"
+        "   - FaceTime/Telefon görüşmelerini ASLA Instagram/X ile aynı başlığa koyma, ayrı konu yap!\n"
+        "   - Yalnızca toplamda **20 dakika ve üzeri** vakit harcanan konuları ekle.\n"
+        "   - 'minutes' değeri, 'time_ranges' aralıklarının gerçek toplam dakikasına sadık kalsın.\n"
+        "   - Her öğe: {title, icon, minutes, category, detail, time_ranges}.\n\n"
+        "3) 'chapters': 7 günlük Google Calendar görünümü için günü kronolojik olarak **4 ile 9 arasında BÜYÜK, SOMUT KONU BLOĞUNA** ayır.\n"
+        "   - Günün başından EN SON AKTİF SAATİNE kadar kapsa; saatler çakışmasın; başlıklar spesifik olsun.\n\n"
+        "'category' şunlardan biri olmalı: gaming, shopping, coding, ai, study, social, video, communication, music, web\n\n"
+        "Yalnızca geçerli JSON döndür:\n"
+        '{"narrative": "Erdem, bugün ...\\n\\n### 🌅 Sabah & Öğle\\n- **11:39–12:45 (1 sa 6 dk):** ...", "attention_topics": [{"title": "Abimle FaceTime Görüşmeleri", "icon": "📞", "minutes": 89, "category": "communication", "detail": "13:26 kısa ve 14:32 uzun görüntülü görüşme", "time_ranges": ["13:26–13:32", "14:32–15:55"]}], "chapters": [{"start_hhmm": "11:39", "end_hhmm": "12:45", "title": "📈 Altın & Cihat Çiçek", "summary": "Kısa somut özet", "category": "web"}]}\n\n'
         "GÜNÜN AKTİVİTE AKIŞI:\n" + "\n".join(lines)
     )
 
-    res = _call_llm(prompt, expect_json=True, timeout=45)
+    res = _call_llm(prompt, expect_json=True, timeout=50)
     if not res.get("ok"):
         return res
 
@@ -2425,7 +2634,7 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
                     "start_hhmm": s_hhmm,
                     "end_hhmm": e_hhmm,
                     "title": title[:60],
-                    "summary": str(ch.get("summary") or "").strip()[:180],
+                    "summary": str(ch.get("summary") or "").strip()[:220],
                     "category": str(ch.get("category") or "web").strip().lower(),
                 }
             )
@@ -2436,20 +2645,40 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
         clean_topics = []
         raw_topics = parsed.get("attention_topics") if isinstance(parsed, dict) else []
         if isinstance(raw_topics, list):
-            for t in raw_topics[:8]:
+            for t in raw_topics[:10]:
                 if not isinstance(t, dict) or not t.get("title"):
                     continue
+                tr = t.get("time_ranges") or []
+                if isinstance(tr, str):
+                    tr = [x.strip() for x in tr.split(",") if x.strip()]
+                clean_tr = [str(x).strip()[:20] for x in tr if str(x).strip()][:6]
+
+                # Ground topic minutes directly against the actual summed time_ranges when parseable!
+                summed_range_min = 0
+                for rng in clean_tr:
+                    m_rng = re.match(r"^(\d{1,2}:\d{2})\s*[–\-]\s*(\d{1,2}:\d{2})$", rng)
+                    if m_rng:
+                        rs = _hhmm_to_sec(m_rng.group(1))
+                        re_s = _hhmm_to_sec(m_rng.group(2))
+                        if re_s > rs:
+                            summed_range_min += max(1, round((re_s - rs) / 60))
+
+                ai_min = max(1, int(t.get("minutes") or 5))
+                # If time_ranges sum cleanly, trust real math over LLM arithmetic approximation
+                grounded_min = summed_range_min if summed_range_min >= 10 else ai_min
+
                 clean_topics.append(
                     {
                         "title": str(t.get("title")).strip()[:60],
                         "icon": str(t.get("icon") or "•").strip()[:4],
-                        "minutes": max(1, int(t.get("minutes") or 5)),
+                        "minutes": grounded_min,
                         "category": str(t.get("category") or "web").strip().lower(),
-                        "detail": str(t.get("detail") or "").strip()[:120],
+                        "detail": str(t.get("detail") or "").strip()[:160],
+                        "time_ranges": clean_tr,
                     }
                 )
 
-        narrative = str(parsed.get("narrative") or "").strip()[:500] if isinstance(parsed, dict) else ""
+        narrative = str(parsed.get("narrative") or "").strip()[:2200] if isinstance(parsed, dict) else ""
 
         db.save_ai_story(
             day_str,
@@ -2492,7 +2721,7 @@ def analyze_week(anchor_day_str: str) -> Dict[str, Any]:
         # Detect parallel FaceTime / call intervals on this day so calendar cards can show "+ FaceTime"
         call_ivs: List[Tuple[int, int, str]] = []
         for tr in data.get("timeline", {}).get("app_tracks", []):
-            if tr.get("track_id") in ("facetime", "zoom", "discord", "whatsapp"):
+            if tr.get("track_id") in ("facetime", "telefon", "zoom", "discord", "whatsapp"):
                 for cl in tr.get("clips") or []:
                     call_ivs.append((int(cl["start_sec"]), int(cl["end_sec"]), tr["name"]))
 
@@ -2534,3 +2763,264 @@ def analyze_week(anchor_day_str: str) -> Dict[str, Any]:
         "week_total_seconds": week_total_sec,
         "days": days_out,
     }
+
+
+_ENTERTAINMENT_SKIP_DOMAINS = (
+    "instagram.com", "tiktok.com", "x.com", "twitter.com", "kick.com", "twitch.tv",
+    "canlitv", "tv.vin", "skyshowtime", "netflix.com", "primevideo.com",
+    "disneyplus.com", "facebook.com", "9gag.com", "ozel-gezinti",
+    "authenticatie", "surfconext", "accounts.google", "login", "stytch",
+)
+
+
+def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
+    """Automatically extracts durable Knowledge Dots (filtering out pure entertainment!)
+    from a day's consumed YouTube videos, Google searches, Wikipedia, articles & AI learning chats,
+    attaches exact timestamped consumption logs (`dot_logs`), merges recurring topics into existing
+    living Dots, and auto-links related concepts in the Obsidian-style Second Brain Graph.
+    """
+    day = analyze_day(day_str)
+    event_count = db.get_day_event_count(day_str)
+    all_clips: List[Dict[str, Any]] = []
+    for tr in day.get("timeline", {}).get("app_tracks", []):
+        if tr.get("kind") == "audio" or tr.get("track_id") in (
+            "facetime", "telefon", "whatsapp", "messages", "finder", "system_settings", "spotify_audio"
+        ):
+            continue
+        all_clips.extend(tr.get("clips") or [])
+    all_clips.sort(key=lambda c: c["start_sec"])
+
+    # Filter out obvious pure entertainment / login / private sites before sending to AI
+    candidates: List[Dict[str, Any]] = []
+    knowledge_lines: List[str] = []
+    for c in all_clips:
+        raw_src = (c.get("domain") or c.get("app_name") or "").strip()
+        raw_title = (c.get("title") or "").strip()
+        src, title = _sanitize_for_ai(raw_src, raw_title)
+        low = f"{src} {title}".lower()
+        if any(sk in low for sk in _ENTERTAINMENT_SKIP_DOMAINS):
+            continue
+        if len(title) < 4 or title.lower() in (
+            "google", "youtube", "google chrome", "new tab", "yeni sekme", "gemini", "terminal",
+            "google takvim", "google calendar", "whatsapp", "gmail", "lucid"
+        ):
+            continue
+        if "127.0.0.1" in (c.get("url") or "") or "localhost:" in (c.get("url") or ""):
+            continue
+        dur_s = max(15, int(c.get("duration_seconds") or 60))
+        idx = len(candidates)
+        if idx >= 65:
+            break
+        candidates.append(
+            {
+                "idx": idx,
+                "day": day_str,
+                "start_hhmm": c.get("start_hhmm") or "",
+                "end_hhmm": c.get("end_hhmm") or "",
+                "duration_seconds": dur_s,
+                "title": title[:180],
+                "source": src[:60],
+                "url": (c.get("url") or "")[:400],
+                "thumbnail_url": (c.get("thumbnail_url") or "")[:300],
+            }
+        )
+        dur_m = max(1, round(dur_s / 60))
+        knowledge_lines.append(
+            f"[{idx}] {c.get('start_hhmm', '')}-{c.get('end_hhmm', '')} ({dur_m}dk) [{src}] {title[:85]}"
+        )
+
+    if not candidates:
+        db.mark_graph_day_synced(day_str, event_count)
+        return {"ok": True, "created_count": 0, "merged_count": 0, "links_created": 0, "model": "skip-empty"}
+
+    # Provide existing Dots so AI can merge recurring topics OR build Obsidian-style semantic links!
+    existing_dots = db.list_dots()
+    existing_digest = [
+        f"ID={d['id']}: {d['title']} (#{', #'.join((d.get('tags') or [])[:3])})"
+        for d in existing_dots[:50]
+    ]
+
+    prompt = (
+        f"Sen kullanıcının tükettiği içeriklerden otomatik büyüyen Obsidian tarzı İkinci Beyin (Knowledge Graph) küratörüsün.\n"
+        f"Aşağıda {day_str} gününde kullanıcının izlediği/okuduğu/araştırdığı içerikler `[indeks]` numarasıyla listelenmiştir.\n\n"
+        "GÖREVİN:\n"
+        "1) **SADECE BİLGİ / ÖĞRENME / KAVRAM / PROJE / KÜLTÜR-SANAT / FİNANS-ARAŞTIRMA değeri olanları seç** (en fazla 5 konu; eğer gün tamamen eğlence/sohbetsa boş liste `[]` döndür!).\n"
+        "   - Eğlence, Twitch/Kick yayını, magazin, dizi/TV (Korra, Netflix vb.), Instagram/X, boş sohbet, rastgele ürün bakma ve sıradan sayfa gezintisini KESİNLİKLE ELE!\n"
+        "2) **TEKRAR EDEN KONULARI BİRLEŞTİR (Çok Önemli!):**\n"
+        "   - Aşağıdaki MEVCUT DOT'LAR listesinde bugünkü konunun BİREBİR devamı olan bir Dot varsa (ör. daha önce 'Lineer Cebir' veya 'Comprehensible Input ile İngilizce' varsa), yeni kopya Dot açma; `'merge_into_existing_id'` alanına o mevcut Dot'un ID numarasını yaz!\n"
+        "   - Eğer konu yeni ve ayrı bir kavramsa `'merge_into_existing_id': null` yap.\n"
+        "3) Her seçilen konu için şu alanları doldur:\n"
+        "   - `'title'`: Net, kalıcı, ansiklopedik Türkçe kavram/konu başlığı (ör. 'Lineer Cebir: Vektör Uzayları ve Dönüşümler', 'Comprehensible Input ile Dil Edinimi', 'Altın ve Kripto Piyasa Analizi').\n"
+        "   - `'summary'`: Konuyu gerçekten öğreten 3–4 maddelik somut Türkçe bilgi notu (`- ...\\n- ...` formatında).\n"
+        "   - `'tags'`: 2–4 küçük harf kavram etiketi (ör. ['lineer-cebir', 'matematik']).\n"
+        "   - `'source_type'`: `'video'` | `'article'` | `'deep_work'` | `'note'`\n"
+        "   - `'source_clip_indices'`: Aşağıdaki listeden bu konuya ait TÜM `[indeks]` numaralarının dizisi (ör. `[0, 1, 4]`) — tüketim süresi ve log bağlantısı buradan hesaplanacak!\n"
+        "   - `'merge_into_existing_id'`: Birebir aynı mevcut konunun devamıysa onun tam sayı ID'si, değilse `null`.\n"
+        "   - `'related_existing_ids'`: Anlamsal olarak ilişkili (ama farklı) mevcut Dot ID'leri (ör. `[3, 7]`).\n"
+        "   - `'link_reason'`: İlişkinin kısa ve doğal Türkçe nedeni (ASLA 'ID21' gibi ID numarası yazma; ör. 'Aynı yatırım stratejisi kümesi', 'İngilizce dil edinimi bağlantısı').\n"
+        "   - `'related_new_titles'`: Bugün yeni oluşturduğun diğer Dot başlıklarından ilişkili olanlar.\n\n"
+        "MEVCUT SECOND BRAIN DOT'LARI:\n"
+        + ("\n".join(existing_digest) if existing_digest else "(Henüz Dot yok)")
+        + "\n\nBUGÜN TÜKETİLEN ADAY İÇERİKLER:\n"
+        + "\n".join(knowledge_lines)
+        + "\n\nYalnızca geçerli JSON döndür:\n"
+        '{"dots": [{"title": "...", "summary": "- Madde 1\\n- Madde 2\\n- Madde 3", "tags": ["etiket1", "etiket2"], "source_type": "video", "source_clip_indices": [0, 2], "merge_into_existing_id": null, "related_existing_ids": [], "link_reason": "", "related_new_titles": []}]}'
+    )
+
+    res = _call_llm(prompt, expect_json=True, timeout=55)
+    if not res.get("ok"):
+        return res
+
+    raw_text = res["text"]
+    try:
+        m = re.search(r"\{[\s\S]*\}", raw_text)
+        parsed = json.loads(m.group(0) if m else raw_text)
+        raw_dots = parsed.get("dots") if isinstance(parsed, dict) else parsed
+        if not isinstance(raw_dots, list):
+            return {"ok": False, "error": "AI geçerli Dot listesi döndürmedi."}
+
+        existing_by_id = {int(d["id"]): d for d in existing_dots}
+        existing_by_title = {d["title"].strip().lower(): d for d in existing_dots}
+        created_count = 0
+        merged_count = 0
+        touched_by_title: Dict[str, int] = {}
+        links_created = 0
+
+        def _pick_logs(item: Dict[str, Any], title_text: str, tag_list: List[str]) -> List[Dict[str, Any]]:
+            chosen: List[Dict[str, Any]] = []
+            seen_i = set()
+            for raw_i in item.get("source_clip_indices") or []:
+                try:
+                    ii = int(raw_i)
+                    if 0 <= ii < len(candidates) and ii not in seen_i:
+                        seen_i.add(ii)
+                        chosen.append(candidates[ii])
+                except Exception:
+                    pass
+            if not chosen:
+                # Keyword fallback so every Dot gets real timestamped consumption logs
+                kws = {
+                    w for w in re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{4,}", f"{title_text} {' '.join(tag_list)}".lower())
+                }
+                for cand in candidates:
+                    c_low = f"{cand['title']} {cand['source']}".lower()
+                    if any(kw in c_low for kw in kws):
+                        chosen.append(cand)
+                        if len(chosen) >= 8:
+                            break
+            return chosen
+
+        for item in raw_dots[:6]:
+            if not isinstance(item, dict) or not (item.get("title") or "").strip():
+                continue
+            title = str(item["title"]).strip()[:110]
+            low_title = title.lower()
+            summary = str(item.get("summary") or "").strip()[:1400]
+            tags = [str(t).strip().lower().lstrip("#") for t in (item.get("tags") or []) if str(t).strip()][:5]
+            stype = str(item.get("source_type") or "note").strip()
+            if stype not in ("video", "article", "deep_work", "music", "note"):
+                stype = "note"
+
+            matched_logs = _pick_logs(item, title, tags)
+            best_url = next((lg["url"] for lg in matched_logs if lg.get("url")), "")
+            total_dur = sum(int(lg.get("duration_seconds") or 0) for lg in matched_logs)
+
+            # Check merge target by ID first, then exact/close title match
+            merge_id = None
+            raw_mid = item.get("merge_into_existing_id")
+            if raw_mid is not None:
+                try:
+                    mid_int = int(raw_mid)
+                    if mid_int in existing_by_id:
+                        merge_id = mid_int
+                except Exception:
+                    pass
+            if merge_id is None and low_title in existing_by_title:
+                merge_id = int(existing_by_title[low_title]["id"])
+
+            if merge_id is not None:
+                prev = existing_by_id[merge_id]
+                prev_sum = (prev.get("summary") or "").strip()
+                # Enrich existing summary cleanly without repeating identical text
+                if summary and summary.lower() not in prev_sum.lower():
+                    if prev_sum:
+                        merged_sum = f"{prev_sum}\n\n### 📅 {day_str} Ek Notlar\n{summary}"[:2600]
+                    else:
+                        merged_sum = summary
+                else:
+                    merged_sum = prev_sum or summary
+                merged_tags = sorted(set((prev.get("tags") or []) + tags))
+                dot = db.update_dot(
+                    merge_id,
+                    {
+                        "summary": merged_sum,
+                        "tags": merged_tags,
+                    },
+                ) or prev
+                existing_by_id[merge_id] = dot
+                merged_count += 1
+            else:
+                dot = db.create_dot(
+                    {
+                        "title": title,
+                        "summary": summary,
+                        "recall_question": "",
+                        "recall_note": "",
+                        "source_url": best_url,
+                        "source_app": "AI Second Brain",
+                        "source_type": stype,
+                        "tags": tags,
+                        "day": day_str,
+                        "duration_seconds": total_dur,
+                        "candidate_key": f"ai_dot_{day_str}_{hashlib.sha1(low_title.encode()).hexdigest()[:8]}",
+                    }
+                )
+                existing_by_id[int(dot["id"])] = dot
+                existing_by_title[low_title] = dot
+                created_count += 1
+
+            dot_id = int(dot["id"])
+            touched_by_title[low_title] = dot_id
+            if matched_logs:
+                db.add_dot_logs(dot_id, matched_logs)
+
+            # Create AI semantic links to existing Dots (cleaning any stray "ID12" text)
+            reason = re.sub(r"\bID\s*=?\s*\d+\b", "", str(item.get("link_reason") or "")).strip(" ,.-:")
+            if len(reason) < 4:
+                reason = "Anlamsal konu bağlantısı"
+            reason = reason[:110]
+            for rid in item.get("related_existing_ids") or []:
+                try:
+                    rid_int = int(rid)
+                    if rid_int in existing_by_id and rid_int != dot_id:
+                        if db.create_dot_link(dot_id, rid_int, reason, "ai"):
+                            links_created += 1
+                except Exception:
+                    pass
+
+        # Connect newly created/touched same-day Dots that AI marked as related
+        for item in raw_dots[:6]:
+            if not isinstance(item, dict) or not (item.get("title") or "").strip():
+                continue
+            src_id = touched_by_title.get(str(item["title"]).strip().lower())
+            if not src_id:
+                continue
+            reason = re.sub(r"\bID\s*=?\s*\d+\b", "", str(item.get("link_reason") or "")).strip(" ,.-:")
+            if len(reason) < 4:
+                reason = "İlişkili kavram"
+            for rt in item.get("related_new_titles") or []:
+                tid = touched_by_title.get(str(rt).strip().lower())
+                if tid and tid != src_id:
+                    if db.create_dot_link(src_id, tid, reason[:110], "ai"):
+                        links_created += 1
+
+        db.mark_graph_day_synced(day_str, event_count)
+        return {
+            "ok": True,
+            "created_count": created_count,
+            "merged_count": merged_count,
+            "links_created": links_created,
+            "model": res.get("model", ""),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"AI Dot ayrıştırma hatası: {exc}"}

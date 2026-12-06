@@ -20,9 +20,9 @@
           <button class="nav-tab active" data-view="timeline">
             <span>Gün Akışı</span>
           </button>
-          <button class="nav-tab" data-view="recall">
-            <span>Gün Sonu Recall</span>
-            <span class="badge hidden" id="recallBadge">0</span>
+          <button class="nav-tab" data-view="plan">
+            <span>Odak &amp; Plan</span>
+            <span class="badge subtle" id="planBottleBadge">0%</span>
           </button>
           <button class="nav-tab" data-view="graph">
             <span>Dot Graph</span>
@@ -72,7 +72,7 @@
 
       <!-- VIEW 1: DAILY STORY HERO + PREMIERE-STYLE HORIZONTAL TIMELINE -->
       <section id="view-timeline" class="view active">
-        <!-- 1. FIRST-GLANCE DAILY STORY HERO CARD -->
+        <!-- 1. FIRST-GLANCE DAILY STORY HERO CARD (Full-Width: Detailed Narrative + Interactive Donut/Pie Chart) -->
         <div class="card story-hero-card">
           <div class="story-hero-top">
             <div>
@@ -84,21 +84,36 @@
                 <span class="score-pill" id="scorePill">Niyet: 0</span>
               </div>
             </div>
-            <button class="btn btn-sm btn-primary" id="heroAiStoryBtn" title="AI ile günün içeriğini özetle ve büyük konu bloklarına ayır">
+            <button class="btn btn-sm btn-primary" id="heroAiStoryBtn" title="AI ile günün içeriğini saat saat detaylı özetle ve büyük konu bloklarına ayır">
               ✨ AI ile Günü Özetle
             </button>
           </div>
 
-          <p class="story-narrative" id="storyNarrative">Yükleniyor...</p>
+          <div class="story-hero-body">
+            <!-- Left: Rich chronological hour-by-hour narrative + offline chips -->
+            <div class="story-narrative-col">
+              <div class="card-label" style="margin-bottom:8px;">Saat Saat Günün Hikâyesi</div>
+              <div class="story-narrative" id="storyNarrative">Yükleniyor...</div>
+              <div class="story-offline-row hidden" id="storyOfflineRow">
+                <span class="muted small" style="flex-shrink:0;">Offline aralıklar:</span>
+                <div class="offline-chips" id="offlineChips"></div>
+              </div>
+            </div>
 
-          <div class="story-offline-row hidden" id="storyOfflineRow">
-            <span class="muted small" style="flex-shrink:0;">Offline aralıklar:</span>
-            <div class="offline-chips" id="offlineChips"></div>
-          </div>
-
-          <div class="attention-section">
-            <div class="card-label" style="margin-bottom:10px;">Neye Ne Kadar Vakit Harcadın? (İçerik Bazlı)</div>
-            <div class="attention-list" id="attentionTopicsList"></div>
+            <!-- Right: Interactive Donut / Pie Chart + 20+ dk Konular & Saat Aralıkları -->
+            <div class="story-pie-col">
+              <div class="card-label" style="margin-bottom:10px;">Neye Ne Kadar Vakit Harcadın? (20+ dk Konular)</div>
+              <div class="pie-and-legend">
+                <div class="pie-chart-wrap" id="attentionPieWrap">
+                  <svg id="attentionPieSvg" class="pie-svg" viewBox="0 0 220 220"></svg>
+                  <div class="pie-center" id="attentionPieCenter">
+                    <span class="pie-center-val" id="pieCenterVal">0 dk</span>
+                    <span class="pie-center-lbl" id="pieCenterLbl">Toplam</span>
+                  </div>
+                </div>
+                <div class="attention-list" id="attentionTopicsList"></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -227,42 +242,218 @@
         </details>
       </section>
 
-      <!-- VIEW 2: END-OF-DAY ACTIVE RECALL RITUAL -->
-      <section id="view-recall" class="view">
-        <div class="recall-container">
-          <div class="recall-header">
-            <div>
-              <h1>Gün Sonu Active Recall Ritüeli</h1>
-              <p class="muted">
-                Gün boyu tükettiğin en yüksek sinyalli içerikler burada süzülür. Aklında kalan tek bir cümleyi yazıp
-                <strong>Dot</strong> olarak Second Brain’ine kilitle; gürültü olanları tek tıkla ele.
-              </p>
+      <!-- VIEW 2: DAILY FOCUS BOTTLE, PLAN & TO-DO LIST -->
+      <section id="view-plan" class="view">
+        <div class="plan-workspace">
+          <!-- Left Column: Interactive Apple Liquid Glass Focus Bottle -->
+          <div class="card bottle-card">
+            <div class="bottle-card-head">
+              <div>
+                <div class="card-label">Günlük Odak Şişesi</div>
+                <div class="muted small" id="bottleDaySubtitle">Verimli çalıştıkça şişen otomatik dolar</div>
+              </div>
+              <span class="bottle-pct-pill" id="bottlePctPill">%0</span>
             </div>
-            <button class="btn btn-primary" id="openQuickDotModalBtn">+ Hızlı Dot Ekle</button>
+
+            <div class="bottle-stage">
+              <svg id="focusBottleSvg" class="focus-bottle-svg" viewBox="0 0 260 370" aria-label="Günlük odak şişesi">
+                <defs>
+                  <linearGradient id="bottleWaterGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop id="waterStopTop" offset="0%" stop-color="#38bdf8" />
+                    <stop id="waterStopBot" offset="100%" stop-color="#0a84ff" />
+                  </linearGradient>
+                  <linearGradient id="bottleWaterBackGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop id="waterBackTop" offset="0%" stop-color="#7dd3fc" stop-opacity="0.55" />
+                    <stop id="waterBackBot" offset="100%" stop-color="#0284c7" stop-opacity="0.7" />
+                  </linearGradient>
+                  <linearGradient id="glassBodyGrad" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stop-color="rgba(255,255,255,0.18)" />
+                    <stop offset="16%" stop-color="rgba(255,255,255,0.04)" />
+                    <stop offset="84%" stop-color="rgba(255,255,255,0.03)" />
+                    <stop offset="100%" stop-color="rgba(255,255,255,0.14)" />
+                  </linearGradient>
+                  <linearGradient id="glassHighlight" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stop-color="rgba(255,255,255,0.34)" />
+                    <stop offset="100%" stop-color="rgba(255,255,255,0)" />
+                  </linearGradient>
+                  <!-- Inner glass cavity clip: y=94 to y=338 (244px fillable height) -->
+                  <clipPath id="bottleInteriorClip">
+                    <path d="M 88,52 L 88,78 C 88,92 50,104 50,136 L 50,310 C 50,328 64,340 82,340 L 158,340 C 176,340 190,328 190,310 L 190,136 C 190,104 152,92 152,78 L 152,52 Z" />
+                  </clipPath>
+                </defs>
+
+                <!-- Soft ambient shadow beneath bottle -->
+                <ellipse cx="120" cy="352" rx="68" ry="8" fill="rgba(0,0,0,0.45)" />
+
+                <!-- Subtle glass back interior -->
+                <path d="M 86,44 L 86,78 C 86,92 48,104 48,136 L 48,310 C 48,330 62,342 82,342 L 158,342 C 178,342 192,330 192,310 L 192,136 C 192,104 154,92 154,78 L 154,44 Z"
+                      fill="rgba(255,255,255,0.035)" />
+
+                <!-- Animated Liquid Fill Group clipped strictly inside bottle -->
+                <g clip-path="url(#bottleInteriorClip)">
+                  <g id="bottleLiquidGroup" class="bottle-liquid-group" style="transform: translateY(246px);">
+                    <!-- Back wave -->
+                    <path class="bottle-wave bottle-wave-back"
+                          d="M -160,12 Q -120,2 -80,12 T 0,12 T 80,12 T 160,12 T 240,12 T 320,12 T 400,12 L 400,320 L -160,320 Z"
+                          fill="url(#bottleWaterBackGrad)" />
+                    <!-- Front wave -->
+                    <path class="bottle-wave bottle-wave-front"
+                          d="M -160,14 Q -120,24 -80,14 T 0,14 T 80,14 T 160,14 T 240,14 T 320,14 T 400,14 L 400,320 L -160,320 Z"
+                          fill="url(#bottleWaterGrad)" />
+                    <!-- Subtle rising bubbles -->
+                    <circle class="bottle-bubble b1" cx="84" cy="110" r="3.2" fill="rgba(255,255,255,0.42)" />
+                    <circle class="bottle-bubble b2" cx="136" cy="145" r="2.4" fill="rgba(255,255,255,0.35)" />
+                    <circle class="bottle-bubble b3" cx="112" cy="180" r="4" fill="rgba(255,255,255,0.28)" />
+                    <circle class="bottle-bubble b4" cx="152" cy="95" r="2" fill="rgba(255,255,255,0.4)" />
+                  </g>
+                </g>
+
+                <!-- Outer Glass Reflection Overlay -->
+                <path d="M 86,44 L 86,78 C 86,92 48,104 48,136 L 48,310 C 48,330 62,342 82,342 L 158,342 C 178,342 192,330 192,310 L 192,136 C 192,104 154,92 154,78 L 154,44 Z"
+                      fill="url(#glassBodyGrad)"
+                      stroke="rgba(255,255,255,0.26)"
+                      stroke-width="2" />
+
+                <!-- Specular glass sheen on left edge -->
+                <path d="M 60,138 L 60,305 C 60,318 67,326 77,328"
+                      fill="none"
+                      stroke="url(#glassHighlight)"
+                      stroke-width="6"
+                      stroke-linecap="round" />
+
+                <!-- Bottle Rim / Cap Ring -->
+                <rect x="78" y="34" width="84" height="12" rx="6" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.3)" stroke-width="1.5" />
+                <rect x="86" y="24" width="68" height="10" rx="4" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.22)" stroke-width="1.2" />
+
+                <!-- Dynamic Hour Graduation Ticks (right edge of glass) -->
+                <g id="bottleTicksGroup"></g>
+              </svg>
+
+              <div class="bottle-readout">
+                <div class="bottle-readout-val" id="bottleFocusVal">0 dk</div>
+                <div class="bottle-readout-sub" id="bottleTargetSub">/ 4 sa hedef</div>
+              </div>
+            </div>
+
+            <div class="bottle-status-banner" id="bottleStatusBanner">
+              🔒 Serbest zaman kilidi için şişeni doldurmaya başla.
+            </div>
+
+            <!-- Customizable Daily Target Picker -->
+            <div class="bottle-goal-controls">
+              <div class="bottle-goal-top">
+                <span class="muted small">Günlük Verimli Çalışma Hedefin</span>
+                <strong id="planTargetLabel" style="font-size:13.5px;color:#fff;">4 sa</strong>
+              </div>
+              <div class="goal-preset-pills" id="goalPresetPills">
+                <button class="pill" data-mins="120">2 sa</button>
+                <button class="pill" data-mins="180">3 sa</button>
+                <button class="pill" data-mins="240">4 sa</button>
+                <button class="pill" data-mins="300">5 sa</button>
+                <button class="pill" data-mins="360">6 sa</button>
+                <button class="pill" data-mins="480">8 sa</button>
+              </div>
+              <input type="range" id="planTargetSlider" class="goal-slider" min="30" max="720" step="30" value="240" aria-label="Günlük çalışma hedefi" />
+            </div>
+
+            <!-- Live Breakdown: What poured water into the bottle today -->
+            <div class="bottle-contrib-section">
+              <div class="card-label" style="margin-bottom:8px;">💧 Bugün Şişeyi Neler Doldurdu?</div>
+              <div id="bottleContributors" class="bottle-contrib-list"></div>
+            </div>
           </div>
 
-          <div id="recallCards" class="recall-cards"></div>
-
-          <!-- Daily Closing Reflection -->
-          <div class="card reflection-card">
-            <div class="card-header">
-              <div>
-                <h2>Günü Kapatma Notu (Opsiyonel)</h2>
-                <p class="muted small">Bugün ne iyi gitti, yarın neyi 1 tık farklı yapacaksın?</p>
+          <!-- Right Column: Focus Intention, Reward & Daily To-Do List -->
+          <div class="plan-right-col">
+            <!-- 1. Focus Intention & Guilt-Free Reward -->
+            <div class="card plan-intention-card">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div>
+                  <h2>Bugünün Odak Planı</h2>
+                  <p class="muted small">Önce önemli işlerini bitir, şişe dolunca serbest zamanın tadını çıkar.</p>
+                </div>
+                <button class="btn btn-sm btn-primary-outline" id="savePlanMetaBtn">Kaydet</button>
               </div>
-              <button class="btn btn-sm btn-primary-outline" id="saveReflectionBtn">Notu Kaydet</button>
+
+              <div class="plan-meta-grid">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label>🎯 Bugün özellikle nelere odaklanmak istiyorum?</label>
+                  <input
+                    type="text"
+                    id="planIntentionInput"
+                    class="input"
+                    placeholder="Örn: Lineer Cebir 3. hafta tekrarını bitirmek ve Lucid projesini ilerletmek..."
+                  />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label>🎁 Şişe dolunca kendime serbest zaman ödülüm</label>
+                  <input
+                    type="text"
+                    id="planRewardInput"
+                    class="input"
+                    placeholder="Örn: Akşam 2 bölüm Korra, YouTube veya oyun — vicdan azabı olmadan!"
+                  />
+                </div>
+              </div>
             </div>
-            <textarea
-              id="reflectionTextarea"
-              class="textarea"
-              rows="3"
-              placeholder="Örn: Sabah 10-12 arası telefon uzaktayken çok temiz aktı. Yarın öğleden sonra 15:00'te 10 dk gerçek mola vereceğim..."
-            ></textarea>
+
+            <!-- 2. Daily To-Do List -->
+            <div class="card plan-tasks-card">
+              <div class="card-header" style="margin-bottom:12px;">
+                <div>
+                  <h2>Yapılacaklar Listesi</h2>
+                  <p class="muted small" id="tasksProgressLabel">Henüz görev eklenmedi</p>
+                </div>
+                <button class="btn btn-sm btn-ghost hidden" id="carryOverTasksBtn" title="Önceki günden tamamlanmayan görevleri bugüne aktar">
+                  ↩ Dünden Kalanları Taşı
+                </button>
+              </div>
+
+              <form id="addTaskForm" class="add-task-bar">
+                <input
+                  type="text"
+                  id="newTaskTitle"
+                  class="input add-task-input"
+                  placeholder="Yeni görev ekle (Enter ile kaydet)..."
+                  required
+                />
+                <select id="newTaskCategory" class="input add-task-select" aria-label="Kategori">
+                  <option value="study">📐 Ders</option>
+                  <option value="coding">💻 Kodlama</option>
+                  <option value="project">🚀 Proje</option>
+                  <option value="reading">📚 Okuma</option>
+                  <option value="personal">✨ Kişisel</option>
+                </select>
+                <select id="newTaskMinutes" class="input add-task-select" aria-label="Tahmini süre">
+                  <option value="0">Süre yok</option>
+                  <option value="30">30 dk</option>
+                  <option value="45">45 dk</option>
+                  <option value="60" selected>1 sa</option>
+                  <option value="90">1.5 sa</option>
+                  <option value="120">2 sa</option>
+                </select>
+                <button type="submit" class="btn btn-sm btn-primary">+ Ekle</button>
+              </form>
+
+              <div id="planTasksList" class="plan-tasks-list"></div>
+            </div>
+
+            <!-- 3. Next Milestone Teaser: Distraction Blocker -->
+            <div class="card blocker-preview-card">
+              <div class="blocker-preview-icon">🛡️</div>
+              <div style="flex:1;min-width:0;">
+                <div style="font-size:14px;font-weight:600;color:#fff;">Odak Kalkanı · Dikkat Dağıtıcı Engelleyici (Sıradaki Adım)</div>
+                <p class="muted small" style="margin-top:3px;line-height:1.5;">
+                  Bir sonraki adımda belirlediğin saat aralıklarında veya <strong>odak şişen %100 dolana kadar</strong> Instagram, X, YouTube Shorts gibi dikkat dağıtıcıları otomatik engelleyen kalkanı buraya ekleyeceğiz.
+                </p>
+              </div>
+              <span class="mini-pill">Yakında</span>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- VIEW 3: COMPACT SECOND BRAIN / DOT GRAPH -->
+      <!-- VIEW 3: AUTOMATIC LIVING SECOND BRAIN / OBSIDIAN-STYLE DOT GRAPH -->
       <section id="view-graph" class="view">
         <div class="graph-workspace">
           <div class="graph-stage card">
@@ -271,23 +462,26 @@
                 type="search"
                 id="graphSearchInput"
                 class="search-input"
-                placeholder="Dot'larda, notlarda veya etiketlerde ara..."
+                placeholder="Kavram, bilgi notu, video veya etiket ara..."
               />
               <div class="graph-actions">
-                <button class="btn btn-sm btn-primary" id="graphAddDotBtn">+ Yeni Dot</button>
-                <button class="btn btn-sm btn-ghost" id="resetGraphBtn">Merkezle</button>
-                <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Markdown İndir</a>
+                <button class="graph-sync-pill" id="graphAutoSyncPill" title="Arka planda tükettiğin içeriklerden otomatik büyür — şimdi kontrol etmek için tıkla">
+                  <span class="status-dot" id="graphSyncDot"></span>
+                  <span id="graphSyncText">Otomatik senkron...</span>
+                </button>
+                <button class="btn btn-sm btn-ghost" id="resetGraphBtn" title="Tüm düğümleri ekrana sığdır">Sığdır</button>
+                <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Markdown</a>
               </div>
             </div>
             <div id="graphTagBar" class="tag-filter-bar"></div>
             <div class="canvas-wrap" id="canvasWrap">
               <canvas id="dotGraphCanvas"></canvas>
-              <div class="graph-hint">Sürükle: Taşı · Kaydır: Yakınlaştır · Tıkla: İncele</div>
+              <div class="graph-hint">Sürükle: Taşı · Kaydır: Yakınlaştır · Tıkla: Bilgi &amp; Tüketim Loglarını Aç · Mavi bağlar: Anlamsal ilişki</div>
             </div>
           </div>
 
           <aside class="graph-inspector card" id="graphInspector">
-            <!-- Dynamically populated: either selected Dot detail or Dot list -->
+            <!-- Dynamically populated: either selected Dot knowledge + consumption logs or Dot list -->
           </aside>
         </div>
       </section>
@@ -429,17 +623,22 @@
           </div>
 
           <div class="card">
-            <h2>Opsiyonel AI Analiz Katmanı</h2>
+            <h2>Kişiselleştirme &amp; AI Analiz Katmanı</h2>
             <p class="muted small" style="margin-bottom:14px;">
-              Lucid API anahtarı olmadan tamamen lokal çalışır. İstersen Gemini veya OpenAI anahtarı ekleyerek gün sonu derin koçluk analizini açabilirsin.
+              Adını girdiğinde yapay zeka günlük özetlerde doğrudan sana hitap eder.
             </p>
+            <div class="form-group">
+              <label for="setUserName">Adın (Örn: Erdem)</label>
+              <input type="text" id="setUserName" class="input" placeholder="Adını yaz..." />
+            </div>
             <div class="form-grid">
               <div class="form-group">
                 <label for="setAiProvider">AI Sağlayıcı</label>
                 <select id="setAiProvider" class="input">
                   <option value="gemini">Google Gemini API (AI Studio veya Vertex Express)</option>
+                  <option value="groq">Groq API (Ücretsiz Tier · Çok Hızlı · GPT-OSS 120B / Qwen3.8)</option>
                   <option value="openai">OpenAI API</option>
-                  <option value="ollama">Lokal AI (Ollama — 127.0.0.1:11434)</option>
+                  <option value="ollama">Lokal AI (Ollama — 127.0.0.1:11434 · %100 Ücretsiz)</option>
                   <option value="none">Kapalı (Yapay Zeka Yok)</option>
                 </select>
               </div>
