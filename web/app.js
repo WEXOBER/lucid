@@ -4,6 +4,8 @@
     selectedDay: "",
     availableDays: [],
     dayData: null,
+    scheduleLayout: "calendar", // calendar (7-day Google Calendar) | premiere (horizontal tracks)
+    weekData: null,
     timelineMode: "app", // app | activity
     timelineZoom: 1,
     highlightedTrackId: null,
@@ -125,15 +127,29 @@
       } else if (c.running) {
         dot.classList.add("live");
         const ev = c.last_event;
+        const callTag = c.bg_call_app ? ` · 📞 ${c.bg_call_app}` : "";
         if (ev) {
           const media = ev.media_title ? ` · ♪ ${ev.media_title}` : "";
           const label = ev.domain || ev.app_name;
-          text.textContent = `Canlı: ${label}${media}`;
+          text.textContent = `Canlı: ${label}${callTag}${media}`;
         } else {
-          text.textContent = "Canlı İzleniyor";
+          text.textContent = `Canlı İzleniyor${callTag}`;
         }
       } else {
         text.textContent = "Bağlantı Yok";
+      }
+
+      const extBadge = $("#extBridgeBadge");
+      const extStatus = $("#extBridgeStatus");
+      if (extBadge && extStatus) {
+        if (c.extension_connected) {
+          extBadge.textContent = "✓ Bağlı";
+          extBadge.className = "mini-pill emerald";
+          extStatus.textContent = "Chrome eklentisi aktif — çoklu pencere ve arka plan sesli sekmeler %100 doğrulukla alınıyor.";
+        } else {
+          extBadge.textContent = "Kurulu Değil";
+          extBadge.className = "mini-pill";
+        }
       }
 
       if (c.permission_issue && !c.paused) {
@@ -159,7 +175,7 @@
   }
 
   // ---------- Day Data Loading & Rendering ----------
-  async function loadDay(dayStr) {
+  async function loadDay(dayStr, refreshWeek = true) {
     const dayChanged = dayStr && dayStr !== state.selectedDay;
     state.selectedDay = dayStr || state.selectedDay;
     if (dayChanged) {
@@ -171,6 +187,170 @@
     state.dayData = data;
     renderTimelineView(data);
     renderRecallView(data);
+    if (refreshWeek && state.scheduleLayout === "calendar") {
+      await loadWeek(state.selectedDay);
+    }
+  }
+
+  let gcalHasAutoScrolled = false;
+
+  async function loadWeek(anchorDay) {
+    const d = anchorDay || state.selectedDay;
+    const week = await api(`/api/week?date=${encodeURIComponent(d)}`);
+    state.weekData = week;
+    renderWeeklyCalendar(week);
+  }
+
+  function setScheduleLayout(layout) {
+    state.scheduleLayout = layout;
+    $$("#scheduleLayoutSwitch .seg-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.layout === layout)
+    );
+    const isCal = layout === "calendar";
+    $("#gcalWrap").classList.toggle("hidden", !isCal);
+    $("#weekNavBar").classList.toggle("hidden", !isCal);
+    $("#premiereShell").classList.toggle("hidden", isCal);
+    $("#timelineModeSwitch").classList.toggle("hidden", isCal);
+    $("#premiereZoomGroup").classList.toggle("hidden", isCal);
+    $("#premiereHoverTip").classList.add("hidden");
+
+    if (isCal) {
+      loadWeek(state.selectedDay);
+    } else if (state.dayData?.timeline) {
+      renderPremiereTimeline(state.dayData.timeline);
+    }
+  }
+
+  function renderWeeklyCalendar(week) {
+    const wrap = $("#gcalWrap");
+    if (!week || !week.days) return;
+
+    $("#weekLabel").textContent = week.week_label || "";
+    $("#weekTotalBadge").textContent = week.week_total_seconds
+      ? `· Haftalık toplam: ${fmtDuration(week.week_total_seconds)}`
+      : "";
+
+    const PX_PER_HOUR = 54;
+    const prevScroll = wrap.querySelector(".gcal-body-scroll")?.scrollTop;
+
+    const headCols = week.days
+      .map((d) => {
+        const isSel = d.day === state.selectedDay;
+        const aiDot = d.is_ai ? " ✨" : "";
+        return `
+          <div class="gcal-day-head ${d.is_today ? "today" : ""} ${isSel ? "selected" : ""}" data-cal-day="${esc(d.day)}" title="Bu günün özetini aç">
+            <div class="gcal-weekday">${esc(d.weekday_short)}${aiDot}</div>
+            <div class="gcal-daynum">${d.day_num}</div>
+            <div class="gcal-day-total">${d.active_seconds > 0 ? fmtDuration(d.active_seconds) : "—"}</div>
+          </div>`;
+      })
+      .join("");
+
+    const hourLabels = [];
+    for (let h = 0; h < 24; h++) {
+      if (h > 0) {
+        hourLabels.push(
+          `<div class="gcal-hour-label" style="top:${h * PX_PER_HOUR}px;">${String(h).padStart(2, "0")}:00</div>`
+        );
+      }
+    }
+
+    const now = new Date();
+    const nowPx = ((now.getHours() * 3600 + now.getMinutes() * 60) / 3600) * PX_PER_HOUR;
+
+    const dayCols = week.days
+      .map((d, dIdx) => {
+        const isSel = d.day === state.selectedDay;
+        const eventsHtml = (d.blocks || [])
+          .map((blk, bIdx) => {
+            const topPx = (blk.start_sec / 3600) * PX_PER_HOUR;
+            const rawH = ((blk.end_sec - blk.start_sec) / 3600) * PX_PER_HOUR;
+            const heightPx = Math.max(24, rawH - 2);
+            const col = blk.color || "#60a5fa";
+            const bg = hexToRgba(col, 0.24);
+            const showMeta = heightPx >= 36;
+            const showParallel = heightPx >= 52 && blk.parallel_note;
+            return `
+              <div
+                class="gcal-event"
+                data-didx="${dIdx}"
+                data-bidx="${bIdx}"
+                style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;background:${bg};border-left:3.5px solid ${esc(col)};"
+                title="${esc(blk.label)} (${esc(blk.start_hhmm)}–${esc(blk.end_hhmm)} · ${fmtDuration(blk.active_seconds)})"
+              >
+                <div class="gcal-event-title">${esc(blk.label)}</div>
+                ${showMeta ? `<div class="gcal-event-meta">${esc(blk.start_hhmm)}–${esc(blk.end_hhmm)} · ${fmtDuration(blk.active_seconds)}</div>` : ""}
+                ${showParallel ? `<div class="gcal-event-parallel">+ ${esc(blk.parallel_note)}</div>` : ""}
+              </div>`;
+          })
+          .join("");
+
+        const nowLine = d.is_today
+          ? `<div class="gcal-now-line" style="top:${nowPx.toFixed(1)}px;"></div>`
+          : "";
+
+        return `<div class="gcal-day-col ${isSel ? "selected" : ""}">${eventsHtml}${nowLine}</div>`;
+      })
+      .join("");
+
+    wrap.innerHTML = `
+      <div class="gcal-header">
+        <div class="gcal-gutter-head">SAAT</div>
+        ${headCols}
+      </div>
+      <div class="gcal-body-scroll" id="gcalBodyScroll">
+        <div class="gcal-grid">
+          <div class="gcal-time-col">${hourLabels.join("")}</div>
+          ${dayCols}
+        </div>
+      </div>`;
+
+    const scroller = $("#gcalBodyScroll");
+    if (scroller) {
+      if (prevScroll !== undefined) {
+        scroller.scrollTop = prevScroll;
+      } else if (!gcalHasAutoScrolled) {
+        // Auto-scroll cleanly to 08:00 on first load so daytime hours fill the screen
+        scroller.scrollTop = 8 * PX_PER_HOUR - 12;
+        gcalHasAutoScrolled = true;
+      }
+    }
+
+    // Click any day header → switch selected day & update Hero Summary Card
+    wrap.querySelectorAll(".gcal-day-head").forEach((hdr) => {
+      hdr.addEventListener("click", async () => {
+        const targetDay = hdr.dataset.calDay;
+        if (!targetDay) return;
+        await loadDay(targetDay, false);
+        renderWeeklyCalendar(state.weekData);
+        renderDayPicker();
+      });
+    });
+
+    // Click any calendar event block → select that day & open full Drill-Down detail panel
+    wrap.querySelectorAll(".gcal-event").forEach((evEl) => {
+      evEl.addEventListener("click", async () => {
+        const dObj = week.days[Number(evEl.dataset.didx)];
+        const blk = dObj.blocks[Number(evEl.dataset.bidx)];
+        wrap.querySelectorAll(".gcal-event.selected").forEach((x) => x.classList.remove("selected"));
+        evEl.classList.add("selected");
+
+        if (dObj.day !== state.selectedDay) {
+          await loadDay(dObj.day, false);
+          renderDayPicker();
+        }
+        const summaryPart = blk.summary ? `${blk.summary} · ` : "";
+        const parPart = blk.parallel_note ? ` · Paralel: ${blk.parallel_note}` : "";
+        openDrilldown({
+          title: blk.label,
+          subtitle: `${dObj.day} · ${summaryPart}${blk.start_hhmm} – ${blk.end_hhmm} · ${blk.clip_count} içerik · ${fmtDuration(blk.active_seconds)}${parPart}`,
+          clips: blk.clips || [],
+          trackColor: blk.color,
+          topicBlockKey: blk.block_key,
+        });
+        $("#drilldownPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
   }
 
   function secToHHMM(sec) {
@@ -201,12 +381,94 @@
       badge.classList.add("hidden");
     }
 
-    // 1. Clean 2-Card Summary: Activity Type + App/Platform durations
-    $("#totalActiveTime").textContent = fmtDuration(s.active_seconds || 0);
+    // 1. FIRST-GLANCE DAILY STORY HERO CARD
+    const story = data.day_story || {};
+    $("#statScreenTime").textContent = `🖥 Bilgisayar: ${fmtDuration(story.total_screen_seconds || s.active_seconds || 0)}`;
+    $("#statBounds").textContent = story.first_active_hhmm
+      ? `🌅 ${story.first_active_hhmm} → ${story.last_active_hhmm}`
+      : "🌅 — → —";
+    $("#statOffline").textContent = story.total_offline_seconds
+      ? `🌙 Offline: ${fmtDuration(story.total_offline_seconds)} (${(story.offline_gaps || []).length} ara)`
+      : "🌙 Uzun offline ara yok";
+
     const score = s.intentionality_score || 0;
     const sp = $("#scorePill");
     sp.textContent = `Niyet: ${score}`;
     sp.className = "score-pill" + (score >= 70 ? "" : score >= 45 ? " mid" : " low");
+
+    const heroAiBtn = $("#heroAiStoryBtn");
+    if (heroAiBtn && !heroAiBtn.disabled) {
+      heroAiBtn.textContent = story.is_ai ? "✓ AI Özeti · Yenile" : "✨ AI ile Günü Özetle";
+    }
+
+    $("#storyNarrative").textContent = story.narrative || "Bu gün için henüz kayıtlı aktivite yok.";
+
+    // Offline gap chips
+    const gaps = story.offline_gaps || [];
+    const offlineRow = $("#storyOfflineRow");
+    if (gaps.length > 0) {
+      $("#offlineChips").innerHTML = gaps
+        .map((g) => `<span class="offline-chip">${esc(g.start_hhmm)}–${esc(g.end_hhmm)} (${fmtDuration(g.duration_seconds)})</span>`)
+        .join("");
+      offlineRow.classList.remove("hidden");
+    } else {
+      offlineRow.classList.add("hidden");
+    }
+
+    // Content-first Attention Topics cards ("Neye ne kadar vakit harcadın?")
+    const topics = story.attention_topics || [];
+    const topicsEl = $("#attentionTopicsList");
+    const maxTopicSec = Math.max(60, ...topics.map((t) => t.seconds || 0));
+    if (topics.length === 0) {
+      topicsEl.innerHTML = `<div class="muted small">Gün içinde aktivite biriktikçe burada içerik bazlı konu özetleri görünecek.</div>`;
+    } else {
+      topicsEl.innerHTML = topics
+        .map((t, idx) => {
+          const w = Math.max(6, Math.round(((t.seconds || 0) / maxTopicSec) * 100));
+          return `
+            <div class="attention-card" data-tidx="${idx}" title="Zaman çizelgesinde detayını aç">
+              <div class="attention-card-top">
+                <div class="attention-title-wrap">
+                  <span class="attention-icon">${esc(t.icon || "•")}</span>
+                  <div style="min-width:0;">
+                    <div class="attention-title">${esc(t.title)}</div>
+                    ${t.detail ? `<div class="attention-detail" title="${esc(t.detail)}">${esc(t.detail)}</div>` : ""}
+                  </div>
+                </div>
+                <span class="attention-dur">${fmtDuration(t.seconds)}</span>
+              </div>
+              <div class="attention-bar-track">
+                <div class="attention-bar-fill" style="width:${w}%;background:${esc(t.color || "#60a5fa")}"></div>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      topicsEl.querySelectorAll(".attention-card").forEach((card) => {
+        card.addEventListener("click", () => {
+          const t = topics[Number(card.dataset.tidx)];
+          const blocks = data.timeline?.topic_blocks || [];
+          const match =
+            (t.block_key && blocks.find((b) => b.block_key === t.block_key)) ||
+            blocks.find((b) => b.topic_id === t.category) ||
+            blocks[0];
+          if (match) {
+            state.highlightedTrackId = "__story__";
+            const summaryPart = match.summary ? `${match.summary} · ` : "";
+            openDrilldown({
+              title: match.label,
+              subtitle: `${summaryPart}${match.start_hhmm} – ${match.end_hhmm} · ${match.clip_count} içerik · Toplam ${fmtDuration(match.active_seconds)}`,
+              clips: match.clips,
+              trackColor: match.color,
+              topicBlockKey: match.block_key,
+            });
+            $("#drilldownPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        });
+      });
+    }
+
+    // Secondary Activity Type & Apps/Platforms
     $("#longestBlockHint").textContent = s.longest_focus_seconds
       ? `En uzun odak: ${fmtDuration(s.longest_focus_seconds)}`
       : "En uzun odak: —";
@@ -1552,6 +1814,15 @@
         : kc.readable
         ? `Okunabilir durumda! Şu ana kadar ${kc.imported_days || 0} gün içe aktarıldı.`
         : "Tam Disk Erişimi gerekiyor: Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi → Terminal'i açıp Lucid'i yeniden başlat.";
+      const ft = st.callhistory || {};
+      const ftEl = $("#facetimeImportStatus");
+      if (ftEl) {
+        ftEl.textContent = !ft.exists
+          ? "CallHistory.storedata bulunamadı."
+          : ft.readable
+          ? `Doğrudan FaceTime veritabanı okunabilir! Şu ana kadar ${ft.imported_days || 0} gün içe aktarıldı.`
+          : "Tam Disk Erişimi gerekiyor (Terminal izni açıldığında otomatik okunur).";
+      }
     } catch {
       // ignore
     }
@@ -1597,6 +1868,17 @@
       }
     });
 
+    // Schedule Layout Switch (Google Calendar 7-Day View vs Horizontal Premiere View)
+    $$("#scheduleLayoutSwitch .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setScheduleLayout(btn.dataset.layout));
+    });
+    $("#prevWeekBtn").addEventListener("click", () => {
+      if (state.weekData?.prev_week_anchor) loadWeek(state.weekData.prev_week_anchor);
+    });
+    $("#nextWeekBtn").addEventListener("click", () => {
+      if (state.weekData?.next_week_anchor) loadWeek(state.weekData.next_week_anchor);
+    });
+
     // Premiere Timeline mode & zoom controls
     $$("#timelineModeSwitch .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => setTimelineMode(btn.dataset.mode));
@@ -1635,29 +1917,32 @@
       }
     });
 
-    $("#aiNameTopicsBtn").addEventListener("click", async () => {
-      const btn = $("#aiNameTopicsBtn");
+    const runAiStoryBuilder = async () => {
+      const btn1 = $("#aiNameTopicsBtn");
+      const btn2 = $("#heroAiStoryBtn");
       const errBox = $("#timelineAiStatusBox");
       const errText = $("#timelineAiStatusText");
       errBox.classList.add("hidden");
-      btn.disabled = true;
-      btn.textContent = "İsimlendiriliyor...";
+      if (btn1) { btn1.disabled = true; btn1.textContent = "Analiz ediliyor..."; }
+      if (btn2) { btn2.disabled = true; btn2.textContent = "✨ Özetleniyor..."; }
       try {
         const res = await api("/api/ai/name-topics", {
           method: "POST",
           body: JSON.stringify({ day: state.selectedDay }),
         });
-        showToast(`${res.updated} büyük konu bloğu oluşturuldu! (${res.model || "AI"})`);
+        showToast(`Günün özeti ve ${res.updated} büyük konu bloğu hazır! (${res.model || "AI"})`);
         await loadDay(state.selectedDay);
       } catch (err) {
         errText.textContent = `⚠ ${err.message}`;
         errBox.classList.remove("hidden");
         showToast(err.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = "✨ AI ile Büyük Resmi Çıkar";
+        if (btn1) { btn1.disabled = false; btn1.textContent = "✨ AI ile Büyük Resmi Çıkar"; }
+        if (btn2) { btn2.disabled = false; btn2.textContent = state.dayData?.day_story?.is_ai ? "✓ AI Özeti · Yenile" : "✨ AI ile Günü Özetle"; }
       }
-    });
+    };
+    $("#aiNameTopicsBtn").addEventListener("click", runAiStoryBuilder);
+    $("#heroAiStoryBtn").addEventListener("click", runAiStoryBuilder);
 
     $("#testAiBtn").addEventListener("click", async () => {
       const btn = $("#testAiBtn");
@@ -1842,6 +2127,9 @@
     );
     $("#importMacosBtn").addEventListener("click", (e) =>
       runImport("/api/import/macos", e.currentTarget, "macOS Geçmişini İçe Aktar")
+    );
+    $("#importFacetimeBtn").addEventListener("click", (e) =>
+      runImport("/api/import/facetime", e.currentTarget, "FaceTime Geçmişini İçe Aktar")
     );
 
     $("#importYtTakeoutBtn").addEventListener("click", () => {

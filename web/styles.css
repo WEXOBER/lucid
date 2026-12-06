@@ -1268,6 +1268,182 @@ code {
   flex-shrink: 0;
 }
 
+/* First-Glance Daily Story Hero Card */
+.story-hero-card {
+  background: linear-gradient(155deg, #151a27 0%, #111520 65%, #121722 100%);
+  border: 1px solid rgba(124, 140, 255, 0.22);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.story-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.story-hero-eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a5b4fc;
+  margin-bottom: 8px;
+}
+
+.story-stats-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.story-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.story-stat-pill.primary {
+  background: rgba(124, 140, 255, 0.16);
+  border-color: rgba(124, 140, 255, 0.36);
+  color: #e0e7ff;
+  font-weight: 600;
+}
+
+.story-narrative {
+  font-size: 15.5px;
+  line-height: 1.65;
+  color: #e6ebf5;
+  max-width: 900px;
+  letter-spacing: -0.005em;
+}
+
+.story-offline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.offline-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.offline-chip {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.attention-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+}
+
+.attention-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(11, 13, 18, 0.55);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease, background 0.15s ease;
+}
+
+.attention-card:hover {
+  border-color: var(--border-strong);
+  background: rgba(23, 28, 40, 0.85);
+  transform: translateY(-1px);
+}
+
+.attention-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.attention-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.attention-icon {
+  font-size: 17px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.attention-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.attention-detail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.attention-dur {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.attention-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.35s ease;
+}
+
 /* Clean 2-Card Overview */
 .overview-grid {
   display: grid;
@@ -1415,6 +1591,223 @@ code {
   color: var(--text-muted);
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* Google Calendar–Style 7-Day Context View */
+.week-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.week-nav-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 0 4px;
+}
+
+.gcal-wrap {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0d1017;
+  overflow: hidden;
+}
+
+.gcal-header {
+  display: grid;
+  grid-template-columns: 56px repeat(7, minmax(0, 1fr));
+  background: #111521;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.gcal-gutter-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--text-dim);
+  border-right: 1px solid var(--border);
+}
+
+.gcal-day-head {
+  padding: 9px 6px;
+  text-align: center;
+  border-right: 1px solid rgba(255, 255, 255, 0.045);
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.gcal-day-head:last-child {
+  border-right: none;
+}
+
+.gcal-day-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.gcal-day-head.selected {
+  background: rgba(124, 140, 255, 0.12);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.gcal-weekday {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.gcal-daynum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 14px;
+  font-weight: 700;
+  margin: 3px auto 2px;
+  color: var(--text);
+}
+
+.gcal-day-head.today .gcal-daynum {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.gcal-day-total {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.gcal-body-scroll {
+  height: 620px;
+  overflow-y: auto;
+  overflow-x: auto;
+  position: relative;
+}
+
+.gcal-grid {
+  display: grid;
+  grid-template-columns: 56px repeat(7, minmax(110px, 1fr));
+  position: relative;
+  height: 1296px; /* 24 hours * 54px */
+}
+
+.gcal-time-col {
+  position: relative;
+  border-right: 1px solid var(--border);
+  background: #0f131d;
+}
+
+.gcal-hour-label {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-7px);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.gcal-day-col {
+  position: relative;
+  border-right: 1px solid rgba(255, 255, 255, 0.045);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 53px,
+    rgba(255, 255, 255, 0.05) 53px,
+    rgba(255, 255, 255, 0.05) 54px
+  );
+}
+
+.gcal-day-col:last-child {
+  border-right: none;
+}
+
+.gcal-day-col.selected {
+  background-color: rgba(124, 140, 255, 0.035);
+}
+
+.gcal-event {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  min-height: 22px;
+  border-radius: 7px;
+  padding: 4px 7px;
+  overflow: hidden;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  transition: filter 0.12s ease, transform 0.1s ease, box-shadow 0.12s ease;
+}
+
+.gcal-event:hover {
+  filter: brightness(1.16);
+  z-index: 6;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.gcal-event.selected {
+  box-shadow: 0 0 0 2px #ffffff, 0 6px 20px rgba(0, 0, 0, 0.55);
+  z-index: 7;
+}
+
+.gcal-event-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.gcal-event-meta {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.85);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gcal-event-parallel {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #e9d5ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gcal-now-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #f87171;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.gcal-now-line::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f87171;
 }
 
 /* Premiere Pro–Style Horizontal Multi-Track Timeline */

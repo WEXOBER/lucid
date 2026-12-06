@@ -72,7 +72,8 @@ def init_db() -> None:
                 idle_seconds INTEGER DEFAULT 0,
                 duration_seconds INTEGER DEFAULT 5,
                 is_demo INTEGER DEFAULT 0,
-                source TEXT DEFAULT 'live'
+                source TEXT DEFAULT 'live',
+                bg_call_app TEXT DEFAULT ''
             );
 
             CREATE INDEX IF NOT EXISTS idx_events_day ON events(day);
@@ -160,10 +161,12 @@ def init_db() -> None:
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (key, val),
             )
-        # Safe migration for existing DBs created before 'source' column
+        # Safe migration for existing DBs
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(events)").fetchall()]
         if "source" not in cols:
             conn.execute("ALTER TABLE events ADD COLUMN source TEXT DEFAULT 'live'")
+        if "bg_call_app" not in cols:
+            conn.execute("ALTER TABLE events ADD COLUMN bg_call_app TEXT DEFAULT ''")
     conn.close()
 
 
@@ -219,8 +222,8 @@ def insert_event(event: Dict[str, Any]) -> int:
             """
             INSERT INTO events (
                 timestamp, day, app_name, window_title, url, domain, page_title,
-                media_title, media_artist, media_app, idle_seconds, duration_seconds, is_demo, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                media_title, media_artist, media_app, idle_seconds, duration_seconds, is_demo, source, bg_call_app
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event["timestamp"],
@@ -237,6 +240,7 @@ def insert_event(event: Dict[str, Any]) -> int:
                 int(event.get("duration_seconds", 5)),
                 int(event.get("is_demo", 0)),
                 event.get("source", "live"),
+                event.get("bg_call_app", ""),
             ),
         )
         row_id = cur.lastrowid
@@ -698,23 +702,31 @@ def save_topic_override(day_str: str, block_key: str, title: str, color: str = "
     conn.close()
 
 
-def get_ai_chapters(day_str: str) -> List[Dict[str, Any]]:
+def get_ai_story(day_str: str) -> Dict[str, Any]:
     conn = get_connection()
     row = conn.execute(
-        "SELECT chapters_json FROM ai_chapters WHERE day = ?",
+        "SELECT chapters_json, updated_at FROM ai_chapters WHERE day = ?",
         (day_str,),
     ).fetchone()
     conn.close()
     if not row:
-        return []
+        return {}
     try:
         data = json.loads(row["chapters_json"])
-        return data if isinstance(data, list) else []
+        if isinstance(data, list):
+            return {"chapters": data, "attention_topics": [], "narrative": "", "updated_at": row["updated_at"]}
+        if isinstance(data, dict):
+            data.setdefault("chapters", [])
+            data.setdefault("attention_topics", [])
+            data.setdefault("narrative", "")
+            data["updated_at"] = row["updated_at"]
+            return data
+        return {}
     except Exception:
-        return []
+        return {}
 
 
-def save_ai_chapters(day_str: str, chapters: List[Dict[str, Any]]) -> None:
+def save_ai_story(day_str: str, story: Dict[str, Any]) -> None:
     conn = get_connection()
     now = datetime.now().isoformat(timespec="seconds")
     with conn:
@@ -726,6 +738,16 @@ def save_ai_chapters(day_str: str, chapters: List[Dict[str, Any]]) -> None:
                 chapters_json=excluded.chapters_json,
                 updated_at=excluded.updated_at
             """,
-            (day_str, json.dumps(chapters, ensure_ascii=False), now),
+            (day_str, json.dumps(story, ensure_ascii=False), now),
         )
     conn.close()
+
+
+def get_ai_chapters(day_str: str) -> List[Dict[str, Any]]:
+    return get_ai_story(day_str).get("chapters", [])
+
+
+def save_ai_chapters(day_str: str, chapters: List[Dict[str, Any]]) -> None:
+    existing = get_ai_story(day_str)
+    existing["chapters"] = chapters
+    save_ai_story(day_str, existing)

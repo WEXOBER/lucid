@@ -60,8 +60,18 @@ class LucidHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.end_headers()
         self.wfile.write(raw)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self.end_headers()
 
     def _send_text(self, text: str, content_type: str = "text/plain; charset=utf-8", filename: str = "") -> None:
         raw = text.encode("utf-8")
@@ -123,6 +133,11 @@ class LucidHandler(BaseHTTPRequestHandler):
             self._send_json(analyzer.analyze_day(day_str))
             return
 
+        if path == "/api/week":
+            day_str = (qs.get("date") or [date.today().isoformat()])[0]
+            self._send_json(analyzer.analyze_week(day_str))
+            return
+
         if path == "/api/dots":
             q = (qs.get("q") or [""])[0]
             self._send_json({"dots": db.list_dots(q)})
@@ -158,6 +173,11 @@ class LucidHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         body = self._read_json()
+
+        if path == "/api/browser-heartbeat":
+            collector.receive_browser_heartbeat(body)
+            self._send_json({"ok": True})
+            return
 
         if path == "/api/intent-override":
             day_str = body.get("day") or date.today().isoformat()
@@ -254,6 +274,12 @@ class LucidHandler(BaseHTTPRequestHandler):
         if path == "/api/import/macos":
             days = int(body.get("days", 14))
             res = importer.import_macos_knowledgec(days=days)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/import/facetime":
+            days = int(body.get("days", 30))
+            res = importer.import_facetime_call_history(days=days)
             self._send_json(res, 200 if res.get("ok") else 400)
             return
 
@@ -358,6 +384,18 @@ def run_server() -> None:
                 "Açmak için: Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi → Terminal",
                 flush=True,
             )
+    except Exception:
+        pass
+
+    try:
+        ft_res = importer.import_facetime_call_history(days=30)
+        if ft_res.get("ok") and ft_res.get("events_imported", 0) > 0:
+            print(
+                f"✓ FaceTime / Arama geçmişi (CallHistory.storedata) senkronlandı: {ft_res['days_count']} gün, {ft_res['events_imported']} görüşme",
+                flush=True,
+            )
+        elif ft_res.get("permission_denied"):
+            print("ℹ FaceTime geçmişi (CallHistory.storedata) için Tam Disk Erişimi gerekiyor.", flush=True)
     except Exception:
         pass
 

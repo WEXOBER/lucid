@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Lucid Local Bridge",
+  "version": "1.0.0",
+  "description": "Sends exact active Chrome tab & audible background tab state to local Lucid (127.0.0.1:4789). 100% local, zero cloud.",
+  "permissions": ["tabs", "alarms"],
+  "host_permissions": ["http://127.0.0.1:4789/*"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

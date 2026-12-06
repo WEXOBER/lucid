@@ -316,8 +316,84 @@ def detect_drift_incidents(sessions: List[Dict[str, Any]]) -> List[Dict[str, Any
     return incidents
 
 
+def _reconcile_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Fixes two real-world accuracy issues:
+    1) Prevents double-counting when both `live` and `chrome_history` exist on the same minutes.
+    2) Heals macOS Chrome multi-window AppleScript bug: if `live` was stuck on one background
+       Chrome window (e.g. gemini.google.com) while `chrome_history` proves the user was actively
+       navigating OTHER domains during that exact window, suppresses the ghost `live` ticks!
+    """
+    if not events:
+        return []
+
+    parsed: List[Tuple[int, Dict[str, Any]]] = []
+    hist_visits: List[Tuple[int, int, str]] = []  # (start_sec, end_sec, domain)
+    live_domains_by_min: Dict[int, set] = defaultdict(set)
+    has_exact_facetime = any((ev.get("source") == "facetime_callhistory") for ev in events)
+
+    for ev in events:
+        try:
+            dt = datetime.fromisoformat(ev["timestamp"])
+            sec = dt.hour * 3600 + dt.minute * 60 + dt.second
+        except Exception:
+            continue
+        parsed.append((sec, ev))
+        src = ev.get("source") or "live"
+        dom = (ev.get("domain") or "").lower()
+        dur = max(5, int(ev.get("duration_seconds", 5)))
+        if src == "chrome_history" and dom:
+            hist_visits.append((sec, sec + dur, dom))
+        elif src == "live" and dom:
+            live_domains_by_min[sec // 60].add(dom)
+
+    if not hist_visits and not has_exact_facetime:
+        return events
+
+    # Build quick lookup of minutes where Chrome History saw active navigation on other domains
+    hist_domains_by_min: Dict[int, set] = defaultdict(set)
+    for hs, he, hdom in hist_visits:
+        m_start = hs // 60
+        m_end = min(1439, he // 60)
+        for m in range(m_start, m_end + 1):
+            hist_domains_by_min[m].add(hdom)
+
+    reconciled: List[Dict[str, Any]] = []
+    for sec, ev in parsed:
+        src = ev.get("source") or "live"
+        dom = (ev.get("domain") or "").lower()
+        app_low = (ev.get("app_name") or "").lower()
+        minute = sec // 60
+
+        # When exact FaceTime CallHistory.storedata exists for this day, drop fragmented window-focus FaceTime ticks
+        if has_exact_facetime and app_low == "facetime" and src != "facetime_callhistory":
+            continue
+
+        if has_exact_facetime and (ev.get("bg_call_app") or "").lower() == "facetime":
+            ev = dict(ev)
+            ev["bg_call_app"] = ""
+
+        if src == "live" and dom and ev.get("app_name") == "Google Chrome":
+            # Check +-2 min window in chrome_history: if user was actively browsing DIFFERENT domains
+            # while live never recorded them (stuck Window 1 bug!), suppress this ghost live tick!
+            nearby_hist = set()
+            for dm in (-1, 0, 1):
+                nearby_hist.update(hist_domains_by_min.get(minute + dm, set()))
+            if nearby_hist and dom not in nearby_hist:
+                continue
+
+        elif src == "chrome_history" and dom:
+            # Skip chrome_history visit if `live` already accurately captured this exact domain in that minute
+            if dom in live_domains_by_min.get(minute, set()):
+                continue
+
+        reconciled.append(ev)
+
+    return reconciled
+
+
 def analyze_day(day_str: str) -> Dict[str, Any]:
-    events = db.get_events_for_day(day_str)
+    raw_events = db.get_events_for_day(day_str)
+    events = _reconcile_events(raw_events)
     overrides = db.get_intent_overrides(day_str)
     settings = db.get_all_settings()
     sessions = build_sessions(events, overrides, settings)
@@ -554,9 +630,11 @@ def analyze_day(day_str: str) -> Dict[str, Any]:
 
     youtube_analysis = _build_youtube_analysis(sessions)
     topic_overrides = db.get_topic_overrides(day_str)
-    ai_chapters = db.get_ai_chapters(day_str)
+    ai_story = db.get_ai_story(day_str)
+    ai_chapters = ai_story.get("chapters") or []
     timeline = _build_multitrack_timeline(sessions, events, topic_overrides, ai_chapters)
     activity_breakdown = _build_activity_breakdown(intent_totals, active_total)
+    day_story = _build_day_story(sessions, timeline["topic_blocks"], active_total, ai_story)
     reflection = db.get_reflection(day_str)
 
     return {
@@ -579,6 +657,7 @@ def analyze_day(day_str: str) -> Dict[str, Any]:
             "pending_recall_count": sum(1 for c in top_candidates if c["status"] == "pending"),
             "youtube_seconds": youtube_analysis["total_seconds"],
         },
+        "day_story": day_story,
         "activity_breakdown": activity_breakdown,
         "app_breakdown": timeline["app_breakdown"],
         "timeline": timeline,
@@ -1339,10 +1418,10 @@ def _build_big_picture_chapters(
     overrides = topic_overrides or {}
     ordered = sorted(clips, key=lambda c: c["start_sec"])
 
-    # Step 1: Natural time-session clustering (merge anything within 14 min gap into a big session)
+    # Step 1: Natural time-session clustering (merge anything within 20 min gap into a big session)
     sessions_raw: List[Dict[str, Any]] = []
     for c in ordered:
-        if sessions_raw and (c["start_sec"] - sessions_raw[-1]["end_sec"]) <= 840:
+        if sessions_raw and (c["start_sec"] - sessions_raw[-1]["end_sec"]) <= 1200:
             sess = sessions_raw[-1]
             sess["end_sec"] = max(sess["end_sec"], c["end_sec"])
             sess["clips"].append(c)
@@ -1354,6 +1433,32 @@ def _build_big_picture_chapters(
                     "clips": [c],
                 }
             )
+
+    # Step 1b: Absorb tiny micro-sessions (< 4 min) into nearest neighbor within 35 min
+    if len(sessions_raw) > 1:
+        cleaned_raw: List[Dict[str, Any]] = []
+        i = 0
+        while i < len(sessions_raw):
+            s = sessions_raw[i]
+            s_span = s["end_sec"] - s["start_sec"]
+            if s_span < 240 and (cleaned_raw or i + 1 < len(sessions_raw)):
+                prev = cleaned_raw[-1] if cleaned_raw else None
+                nxt = sessions_raw[i + 1] if i + 1 < len(sessions_raw) else None
+                gp = (s["start_sec"] - prev["end_sec"]) if prev else 99999
+                gn = (nxt["start_sec"] - s["end_sec"]) if nxt else 99999
+                if prev and gp <= 2100 and (not nxt or gp <= gn):
+                    prev["end_sec"] = max(prev["end_sec"], s["end_sec"])
+                    prev["clips"].extend(s["clips"])
+                    i += 1
+                    continue
+                if nxt and gn <= 2100:
+                    nxt["start_sec"] = min(nxt["start_sec"], s["start_sec"])
+                    nxt["clips"] = s["clips"] + nxt["clips"]
+                    i += 1
+                    continue
+            cleaned_raw.append(s)
+            i += 1
+        sessions_raw = cleaned_raw
 
     # Step 2: Only split a very long session (> 75 min) if there's a clear major topic shift (> 15 min each side)
     final_groups: List[Dict[str, Any]] = []
@@ -1471,6 +1576,143 @@ def _build_big_picture_chapters(
     return blocks
 
 
+def _fmt_dur_tr(sec: int) -> str:
+    mins = max(1, round(sec / 60))
+    if mins < 60:
+        return f"{mins} dk"
+    h, m = divmod(mins, 60)
+    return f"{h} sa {m} dk" if m else f"{h} sa"
+
+
+def _build_day_story(
+    sessions: List[Dict[str, Any]],
+    topic_blocks: List[Dict[str, Any]],
+    active_total: int,
+    ai_story: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Builds the top-level, ultra-readable Daily Story:
+    - First & last active time on computer
+    - Total active screen time
+    - Offline intervals (>= 30 min gaps between first & last active)
+    - Content-first attention breakdown (what you actually spent time on, NOT just 'Chrome 3h')
+    - Clean 2-3 sentence daily narrative
+    """
+    non_idle = [s for s in sessions if s["intent"] != "idle" and s.get("end_sec", 0) > s.get("start_sec", 0)]
+    if not non_idle:
+        return {
+            "first_active_hhmm": "",
+            "last_active_hhmm": "",
+            "total_screen_seconds": 0,
+            "total_offline_seconds": 0,
+            "offline_gaps": [],
+            "attention_topics": [],
+            "narrative": "Bu gün için henüz bilgisayar aktivitesi kaydedilmedi.",
+            "is_ai": False,
+        }
+
+    # Merge all active intervals to find exact start, end, and offline gaps >= 30 min
+    ivs = sorted((int(s["start_sec"]), int(s["end_sec"])) for s in non_idle)
+    merged_ivs: List[Tuple[int, int]] = []
+    for st, et in ivs:
+        if merged_ivs and st <= merged_ivs[-1][1] + 60:
+            merged_ivs[-1] = (merged_ivs[-1][0], max(merged_ivs[-1][1], et))
+        else:
+            merged_ivs.append((st, et))
+
+    first_sec = merged_ivs[0][0]
+    last_sec = merged_ivs[-1][1]
+    first_hhmm = _sec_to_hhmm(first_sec)
+    last_hhmm = _sec_to_hhmm(last_sec)
+
+    offline_gaps: List[Dict[str, Any]] = []
+    total_offline = 0
+    for i in range(1, len(merged_ivs)):
+        gap_start = merged_ivs[i - 1][1]
+        gap_end = merged_ivs[i][0]
+        gap_dur = gap_end - gap_start
+        if gap_dur >= 1800:  # >= 30 min offline interval
+            total_offline += gap_dur
+            offline_gaps.append(
+                {
+                    "start_hhmm": _sec_to_hhmm(gap_start),
+                    "end_hhmm": _sec_to_hhmm(gap_end),
+                    "duration_seconds": gap_dur,
+                }
+            )
+
+    # Content-first Attention Topics (AI-provided if available, else rolled up from big-picture topic_blocks)
+    ai_topics = ai_story.get("attention_topics") or []
+    attention_topics: List[Dict[str, Any]] = []
+
+    if ai_topics:
+        tot_t = max(1, sum(max(60, int(t.get("minutes", 1)) * 60) for t in ai_topics))
+        for t in ai_topics[:8]:
+            sec = max(60, int(t.get("minutes", 1)) * 60)
+            cat = (t.get("category") or "web").strip().lower()
+            meta = TOPIC_CATALOG.get(cat, TOPIC_CATALOG["web"])
+            attention_topics.append(
+                {
+                    "title": str(t.get("title") or meta["label"]).strip(),
+                    "icon": str(t.get("icon") or meta["icon"]).strip(),
+                    "color": meta["color"],
+                    "category": cat,
+                    "seconds": sec,
+                    "pct": round((sec / tot_t) * 100),
+                    "detail": str(t.get("detail") or "").strip(),
+                    "block_key": "",
+                }
+            )
+    else:
+        # Roll up big-picture topic_blocks cleanly (skip tiny <3 min unless few blocks)
+        meaningful = [b for b in topic_blocks if b["active_seconds"] >= 180] or topic_blocks
+        tot_b = max(1, sum(b["active_seconds"] for b in meaningful))
+        sorted_b = sorted(meaningful, key=lambda b: -b["active_seconds"])
+        for b in sorted_b[:7]:
+            sites_str = ", ".join(b.get("sites") or [])
+            clean_lbl = b["label"]
+            if b.get("icon") and clean_lbl.startswith(b["icon"]):
+                clean_lbl = clean_lbl[len(b["icon"]):].strip()
+            attention_topics.append(
+                {
+                    "title": clean_lbl,
+                    "icon": b.get("icon") or "•",
+                    "color": b.get("color") or "#60a5fa",
+                    "category": b.get("topic_id") or "web",
+                    "seconds": b["active_seconds"],
+                    "pct": round((b["active_seconds"] / tot_b) * 100),
+                    "detail": f"{b['start_hhmm']}–{b['end_hhmm']}" + (f" · {sites_str}" if sites_str else ""),
+                    "block_key": b["block_key"],
+                }
+            )
+
+    # Narrative (AI-written if available, else clean auto-synthesized Turkish summary)
+    narrative = (ai_story.get("narrative") or "").strip()
+    is_ai = bool(ai_story.get("chapters"))
+    if not narrative:
+        top_parts = [f"{t['title']} ({_fmt_dur_tr(t['seconds'])})" for t in attention_topics[:3]]
+        top_str = ", ".join(top_parts) if top_parts else "çeşitli aktiviteler"
+        if offline_gaps:
+            biggest_gap = max(offline_gaps, key=lambda g: g["duration_seconds"])
+            gap_str = f" En uzun offline aralığın {biggest_gap['start_hhmm']}–{biggest_gap['end_hhmm']} arası ({_fmt_dur_tr(biggest_gap['duration_seconds'])})."
+        else:
+            gap_str = ""
+        narrative = (
+            f"Bilgisayar başında {first_hhmm}’te başlayıp {last_hhmm}’e kadar toplam {_fmt_dur_tr(active_total)} geçirdin."
+            f"{gap_str} Dikkatini en çok şu konular aldı: {top_str}."
+        )
+
+    return {
+        "first_active_hhmm": first_hhmm,
+        "last_active_hhmm": last_hhmm,
+        "total_screen_seconds": active_total,
+        "total_offline_seconds": total_offline,
+        "offline_gaps": offline_gaps,
+        "attention_topics": attention_topics,
+        "narrative": narrative,
+        "is_ai": is_ai,
+    }
+
+
 def _build_multitrack_timeline(
     sessions: List[Dict[str, Any]],
     events: List[Dict[str, Any]],
@@ -1547,14 +1789,80 @@ def _build_multitrack_timeline(
         activity_tracks_map[act_key]["total_seconds"] += clip["duration_seconds"]
         activity_tracks_map[act_key]["clips"].append(clip)
 
+    # Inject background active calls (FaceTime, Zoom, Discord, WhatsApp detected via pmset assertions!)
+    # directly onto their own parallel Premiere track so background calls NEVER leave empty gaps!
+    bg_call_clips_by_app: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for ev in events:
+        bg_app = (ev.get("bg_call_app") or "").strip()
+        if not bg_app:
+            continue
+        try:
+            dt = datetime.fromisoformat(ev["timestamp"])
+            s_sec = dt.hour * 3600 + dt.minute * 60 + dt.second
+        except Exception:
+            continue
+        dur = max(5, int(ev.get("duration_seconds", 5)))
+        e_sec = min(86400, s_sec + dur)
+        min_sec = min(min_sec, s_sec)
+        max_sec = max(max_sec, e_sec)
+        blist = bg_call_clips_by_app[bg_app]
+        if blist and (s_sec - blist[-1]["end_sec"]) <= 120:
+            blist[-1]["end_sec"] = max(blist[-1]["end_sec"], e_sec)
+            blist[-1]["end_hhmm"] = _sec_to_hhmm(blist[-1]["end_sec"])
+            blist[-1]["duration_seconds"] = blist[-1]["end_sec"] - blist[-1]["start_sec"]
+        else:
+            blist.append(
+                {
+                    "clip_id": f"bgcall_{bg_app.lower()}_{len(blist)}",
+                    "session_key": _session_key(bg_app, "", f"{bg_app} (Arka Plan Görüşmesi)"),
+                    "start_sec": s_sec,
+                    "end_sec": e_sec,
+                    "start_hhmm": _sec_to_hhmm(s_sec),
+                    "end_hhmm": _sec_to_hhmm(e_sec),
+                    "duration_seconds": dur,
+                    "title": f"{bg_app} (Görüşme)",
+                    "app_name": bg_app,
+                    "domain": "",
+                    "url": "",
+                    "video_id": "",
+                    "thumbnail_url": "",
+                    "is_short": False,
+                    "intent": "communication",
+                    "intent_group": "communication",
+                    "intent_label": "İletişim (Görüşme)",
+                    "intent_color": "#c084fc",
+                    "topic_id": "communication",
+                    "topic_label": "İletişim & Mesajlaşma",
+                    "topic_color": "#c084fc",
+                    "topic_icon": "📞",
+                    "subject_tokens": [bg_app],
+                    "suggested_tags": ["iletisim"],
+                    "source_type": "note",
+                }
+            )
+
+    for bg_app, bclips in bg_call_clips_by_app.items():
+        tid = bg_app.lower().replace(" ", "_")
+        if tid not in tracks_map:
+            tracks_map[tid] = {
+                "track_id": tid,
+                "name": f"📞 {bg_app}",
+                "kind": "app",
+                "color": "#c084fc",
+                "total_seconds": 0,
+                "clips": [],
+            }
+        tracks_map[tid]["clips"].extend(bclips)
+
     def _coalesce_track_clips(clips_list: List[Dict[str, Any]], track_id: str) -> List[Dict[str, Any]]:
         """Merges choppy 1-2 min fragments of the SAME video/stream/page/app into ONE solid Premiere clip."""
         if not clips_list:
             return []
         ordered = sorted(clips_list, key=lambda c: c["start_sec"])
         merged_clips: List[Dict[str, Any]] = []
-        # On streaming/AI/dev apps, brief alt-tabs shouldn't chop one continuous session into 20 tiny boxes
-        continuous_track = track_id in (
+        call_track = track_id in ("facetime", "zoom", "discord", "whatsapp", "microsoft_teams")
+        # On streaming/AI/dev/call apps, brief alt-tabs shouldn't chop one continuous session into 20 tiny boxes
+        continuous_track = call_track or track_id in (
             "kick", "twitch", "gemini", "chatgpt", "claude",
             "visual_studio_code", "cursor", "terminal", "obsidian", "notion", "spotify",
         )
@@ -1568,6 +1876,16 @@ def _build_multitrack_timeline(
                 same_video = bool(cur.get("video_id") and prev.get("video_id") and cur["video_id"] == prev["video_id"])
                 same_title = (cur.get("title") or "").lower() == (prev.get("title") or "").lower()
 
+                # On FaceTime/Zoom/Discord calls: only bridge quick redials (<= 180s) if exact CallHistory,
+                # or up to 15 min for fragmented window-focus records
+                is_exact_call = "görüşme" in (cur.get("title") or "").lower() or "görüşme" in (prev.get("title") or "").lower()
+                call_gap_limit = 180 if is_exact_call else 900
+                if call_track and gap <= call_gap_limit:
+                    prev["end_sec"] = max(prev["end_sec"], cur["end_sec"])
+                    prev["end_hhmm"] = _sec_to_hhmm(prev["end_sec"])
+                    prev["duration_seconds"] = prev["end_sec"] - prev["start_sec"]
+                    continue
+
                 # Merge same video/stream/page across alt-tabs up to 20 minutes apart!
                 if gap <= 1200 and (same_url or same_key or same_video or same_title):
                     prev["end_sec"] = max(prev["end_sec"], cur["end_sec"])
@@ -1580,7 +1898,6 @@ def _build_multitrack_timeline(
                     prev["end_sec"] = max(prev["end_sec"], cur["end_sec"])
                     prev["end_hhmm"] = _sec_to_hhmm(prev["end_sec"])
                     prev["duration_seconds"] = prev["end_sec"] - prev["start_sec"]
-                    # Prefer the more descriptive title/url (e.g., specific stream over generic "KICK")
                     if len(cur.get("title", "")) > len(prev.get("title", "")):
                         prev["title"] = cur["title"]
                         prev["url"] = cur.get("url") or prev.get("url", "")
@@ -1614,7 +1931,11 @@ def _build_multitrack_timeline(
         # Preserve truthful active time before visual coalescing so total_seconds stays grounded
         raw_active = _clips_union_sec(t["clips"])
         t["clips"] = _coalesce_track_clips(t["clips"], t["track_id"])
-        t["total_seconds"] = max(raw_active, _clips_union_sec(t["clips"])) if t["track_id"] in ("kick", "twitch") else raw_active
+        t["total_seconds"] = (
+            max(raw_active, _clips_union_sec(t["clips"]))
+            if t["track_id"] in ("kick", "twitch", "facetime", "zoom", "discord", "whatsapp")
+            else raw_active
+        )
         coalesced_all_clips.extend(t["clips"])
 
     for at in activity_tracks_map.values():
@@ -1834,10 +2155,15 @@ def _call_llm(prompt: str, expect_json: bool = False, timeout: int = 30) -> Dict
     api_key = (settings.get("ai_api_key") or "").strip().strip('"').strip("'")
     custom_model = (settings.get("ai_model") or "").strip()
 
-    if provider == "none" or not api_key:
+    if provider == "none":
         return {
             "ok": False,
-            "error": "AI için Ayarlar'dan Sağlayıcı (Gemini veya OpenAI) seçip API anahtarını kaydetmelisin.",
+            "error": "Yapay zeka şu an 'Kapalı' durumda. Ayarlar → Opsiyonel AI Analiz Katmanı bölümünden 'Google Gemini API' (veya OpenAI / Ollama) seçip Kaydet'e bas.",
+        }
+    if provider != "ollama" and not api_key:
+        return {
+            "ok": False,
+            "error": "AI için Ayarlar'dan API anahtarını girip Kaydet'e basmalısın.",
         }
 
     # Helpful key-format sanity check
@@ -1862,14 +2188,14 @@ def _call_llm(prompt: str, expect_json: bool = False, timeout: int = 30) -> Dict
         last_err = ""
         for model in candidates:
             if is_vertex_express:
-                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}"
-                headers = {"Content-Type": "application/json"}
+                # Google Vertex AI Express Mode: global endpoint + x-goog-api-key header (avoids URL encoding bugs)
+                url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
             else:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                headers = {
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                }
+            headers = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            }
             payload: Dict[str, Any] = {
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             }
@@ -1909,6 +2235,35 @@ def _call_llm(prompt: str, expect_json: bool = False, timeout: int = 30) -> Dict
             except Exception as exc:
                 return {"ok": False, "error": f"Gemini bağlantı hatası: {exc}"}
         return {"ok": False, "error": f"Gemini modeli bulunamadı: {last_err}"}
+
+    if provider == "ollama":
+        model = custom_model or "qwen2.5:7b"
+        url = "http://127.0.0.1:11434/api/chat"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+        if expect_json:
+            payload["format"] = "json"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=max(timeout, 60)) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                text = ((data.get("message") or {}).get("content") or "").strip()
+                if not text:
+                    return {"ok": False, "error": "Ollama boş yanıt döndürdü."}
+                return {"ok": True, "text": text, "model": f"ollama/{model}"}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Lokal Ollama sunucusuna (127.0.0.1:11434) bağlanılamadı ({exc}). Ollama kurulu ve çalışıyor olmalı.",
+            }
 
     if provider == "openai":
         model = custom_model or "gpt-4o-mini"
@@ -2016,25 +2371,35 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
         src = c.get("domain") or c.get("app_name") or ""
         lines.append(f"{c['start_hhmm']}-{c['end_hhmm']} ({dur_m}dk) [{src}] {c['title'][:75]}")
 
+    story_meta = day.get("day_story") or {}
+    bounds_info = (
+        f"Bilgisayar başlangıç: {story_meta.get('first_active_hhmm', '?')}, "
+        f"bitiş: {story_meta.get('last_active_hhmm', '?')}, "
+        f"toplam aktif süre: {_fmt_dur_tr(story_meta.get('total_screen_seconds', 0))}"
+    )
+    if story_meta.get("offline_gaps"):
+        gaps_txt = ", ".join(
+            f"{g['start_hhmm']}-{g['end_hhmm']} ({_fmt_dur_tr(g['duration_seconds'])})"
+            for g in story_meta["offline_gaps"][:4]
+        )
+        bounds_info += f", offline aralıklar: {gaps_txt}"
+
     prompt = (
-        f"Aşağıda kullanıcının {day_str} günündeki kronolojik bilgisayar/tarayıcı/YouTube geçmişi var.\n"
-        "Görevin: Küçük 2-3 dakikalık aramaları, farklı siteleri ve YouTube videolarını ANLAMSAL BÜTÜNLÜĞE GÖRE birleştirip "
-        "tüm günü **en fazla 4 ile 10 arasında BÜYÜK, NET, ANLAŞILIR KONU BLOĞUNA (bölüme)** ayırmak.\n\n"
-        "ÖNEMLİ KURALLAR:\n"
-        "- Aynı konu etrafındaki farklı siteleri ve YouTube videolarını TEK BİR BÜYÜK BLOKTA birleştir! "
-        "(Örn: Antoloji + divan edebiyatı + YouTube'da Hayati İnanç = '📜 Şiir ve Edebiyat'; "
-        "bol.com + Amazon + YouTube PS4 = '🎮 PS4 Oyun Araştırması'; "
-        "Brightspace + kodlama + Gemini ödev = '💻 Üniversite & Programming')\n"
-        "- 1-3 dakikalık ufak geçişleri ayrı blok yapma, içinde bulunduğu büyük bloğa yedir.\n"
-        "- Arada gerçek boşluk (15+ dk kullanılmayan saatler) varsa orada bloğu kes, boş saatleri birleştirme.\n"
-        "- Bloklar kronolojik olsun ve saat aralıkları birbiriyle çakışmasın.\n"
-        "- 'category' alanı şunlardan biri olmalı: gaming, shopping, coding, ai, study, social, video, communication, music, web\n\n"
+        f"Aşağıda kullanıcının {day_str} günündeki kronolojik bilgisayar/tarayıcı/YouTube geçmişi var ({bounds_info}).\n"
+        "Senden 3 şey istiyorum — hepsinde amaç 'şu kadar Chrome kullandın' yerine **içeriğe bakarak kullanıcının gününü gerçekten nasıl geçirdiğini** net, sade ve akıcı bir şekilde anlatmak:\n\n"
+        "1) 'narrative': 2-3 cümlelik akıcı, samimi, okunabilir Türkçe gün özeti (ne zaman başladı/bitti, ne zaman offline oldu, vaktini asıl hangi konulara ayırdı).\n"
+        "2) 'attention_topics': Günün TÜM içeriğini konulara göre toplayan 3-7 maddelik liste (ör. günün farklı saatlerinde araba videoları izlediyse tek satırda 'Araba İnceleme Videoları' + toplam dakika, 'Matematik & Ders Videoları', 'Şiir ve Edebiyat', 'FaceTime Görüşmesi' gibi). Her öğe: {title, icon, minutes, category, detail}.\n"
+        "3) 'chapters': Günü kronolojik olarak **en fazla 4 ile 9 arasında BÜYÜK, BÜTÜN KONU BLOĞUNA** ayır. "
+        "Küçük 2-3 dakikalık aramaları, farklı siteleri ve YouTube videolarını ortak konusuna göre TEK BÜYÜK BLOKTA birleştir "
+        "(Örn: Antoloji + divan edebiyatı + YouTube Hayati İnanç = '📜 Şiir ve Edebiyat'; bol.com + Amazon + YouTube PS4 = '🎮 PS4 Oyun Araştırması'). "
+        "Arada 15+ dk gerçek boşluk varsa orada bloğu kes, saat aralıkları çakışmasın.\n\n"
+        "'category' alanı şunlardan biri olmalı: gaming, shopping, coding, ai, study, social, video, communication, music, web\n\n"
         "Yalnızca şu JSON formatında yanıt ver:\n"
-        '{"chapters": [{"start_hhmm": "12:55", "end_hhmm": "13:16", "title": "📜 Şiir ve Müzik", "summary": "Antoloji ve YouTube üzerinden şiir ve ukulele şarkılarına bakıldı.", "category": "study"}]}\n\n'
+        '{"narrative": "...", "attention_topics": [{"title": "Şiir ve Edebiyat", "icon": "📜", "minutes": 75, "category": "study", "detail": "Antoloji, divan edebiyatı ve YouTube sohbetleri"}], "chapters": [{"start_hhmm": "12:55", "end_hhmm": "13:16", "title": "📜 Şiir ve Müzik", "summary": "Kısa 1 cümle özet", "category": "study"}]}\n\n'
         "GÜNÜN AKTİVİTE AKIŞI:\n" + "\n".join(lines)
     )
 
-    res = _call_llm(prompt, expect_json=True, timeout=40)
+    res = _call_llm(prompt, expect_json=True, timeout=45)
     if not res.get("ok"):
         return res
 
@@ -2068,7 +2433,104 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
         if not clean_chapters:
             return {"ok": False, "error": "AI çıktısından geçerli bölüm çıkarılamadı."}
 
-        db.save_ai_chapters(day_str, clean_chapters)
+        clean_topics = []
+        raw_topics = parsed.get("attention_topics") if isinstance(parsed, dict) else []
+        if isinstance(raw_topics, list):
+            for t in raw_topics[:8]:
+                if not isinstance(t, dict) or not t.get("title"):
+                    continue
+                clean_topics.append(
+                    {
+                        "title": str(t.get("title")).strip()[:60],
+                        "icon": str(t.get("icon") or "•").strip()[:4],
+                        "minutes": max(1, int(t.get("minutes") or 5)),
+                        "category": str(t.get("category") or "web").strip().lower(),
+                        "detail": str(t.get("detail") or "").strip()[:120],
+                    }
+                )
+
+        narrative = str(parsed.get("narrative") or "").strip()[:500] if isinstance(parsed, dict) else ""
+
+        db.save_ai_story(
+            day_str,
+            {
+                "narrative": narrative,
+                "attention_topics": clean_topics,
+                "chapters": clean_chapters,
+            },
+        )
         return {"ok": True, "updated": len(clean_chapters), "model": res.get("model", "")}
     except Exception as exc:
         return {"ok": False, "error": f"AI JSON ayrıştırma hatası: {exc}"}
+
+
+TR_WEEKDAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+TR_MONTHS = ["", "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"]
+
+
+def analyze_week(anchor_day_str: str) -> Dict[str, Any]:
+    """Returns a Google Calendar–style 7-day (Monday..Sunday) context grid containing anchor_day_str."""
+    from datetime import date as date_cls, timedelta as td_cls
+
+    try:
+        anchor = date_cls.fromisoformat(anchor_day_str)
+    except Exception:
+        anchor = date_cls.today()
+
+    monday = anchor - td_cls(days=anchor.weekday())
+    today = date_cls.today()
+    days_out: List[Dict[str, Any]] = []
+    week_total_sec = 0
+
+    for offset in range(7):
+        d = monday + td_cls(days=offset)
+        d_str = d.isoformat()
+        data = analyze_day(d_str)
+        active_sec = int(data["summary"].get("active_seconds", 0))
+        week_total_sec += active_sec
+
+        # Detect parallel FaceTime / call intervals on this day so calendar cards can show "+ FaceTime"
+        call_ivs: List[Tuple[int, int, str]] = []
+        for tr in data.get("timeline", {}).get("app_tracks", []):
+            if tr.get("track_id") in ("facetime", "zoom", "discord", "whatsapp"):
+                for cl in tr.get("clips") or []:
+                    call_ivs.append((int(cl["start_sec"]), int(cl["end_sec"]), tr["name"]))
+
+        cal_blocks = []
+        for blk in data.get("timeline", {}).get("topic_blocks", []):
+            b_s, b_e = int(blk["start_sec"]), int(blk["end_sec"])
+            parallel_apps = []
+            for cs, ce, cname in call_ivs:
+                # Overlapping at least 3 min and not already the main label
+                overlap = min(b_e, ce) - max(b_s, cs)
+                if overlap >= 180 and cname.lower().replace("📞 ", "") not in (blk.get("label") or "").lower():
+                    if cname not in parallel_apps:
+                        parallel_apps.append(cname)
+            cal_blk = dict(blk)
+            cal_blk["parallel_note"] = (" + ".join(parallel_apps)) if parallel_apps else ""
+            cal_blocks.append(cal_blk)
+
+        days_out.append(
+            {
+                "day": d_str,
+                "weekday_short": TR_WEEKDAYS[d.weekday()],
+                "day_num": d.day,
+                "month_short": TR_MONTHS[d.month],
+                "is_today": d == today,
+                "active_seconds": active_sec,
+                "intentionality_score": data["summary"].get("intentionality_score", 0),
+                "is_ai": bool(data.get("day_story", {}).get("is_ai", False)),
+                "blocks": cal_blocks,
+            }
+        )
+
+    sunday = monday + td_cls(days=6)
+    return {
+        "week_start": monday.isoformat(),
+        "week_end": sunday.isoformat(),
+        "week_label": f"{monday.day} {TR_MONTHS[monday.month]} – {sunday.day} {TR_MONTHS[sunday.month]} {sunday.year}",
+        "prev_week_anchor": (monday - td_cls(days=7)).isoformat(),
+        "next_week_anchor": (monday + td_cls(days=7)).isoformat(),
+        "week_total_seconds": week_total_sec,
+        "days": days_out,
+    }

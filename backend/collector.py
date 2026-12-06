@@ -2,8 +2,8 @@ import re
 import subprocess
 import threading
 import time
-from datetime import datetime, date
-from typing import Any, Dict, Optional, Tuple
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qs
 
 from . import db
@@ -17,6 +17,14 @@ CHROME_FAMILY = {
     "Chromium",
     "Vivaldi",
 }
+
+CALL_PROCESS_PATTERNS = [
+    ("FaceTime", ("avconferenced", "facetime")),
+    ("Zoom", ("zoom.us", "caphost")),
+    ("Discord", ("discord",)),
+    ("WhatsApp", ("whatsapp",)),
+    ("Microsoft Teams", ("microsoft teams", "msteams")),
+]
 
 
 def _run_osascript(script: str, timeout: float = 2.0) -> Tuple[bool, str, str]:
@@ -55,6 +63,66 @@ def get_idle_seconds() -> int:
     return 0
 
 
+def detect_background_activity() -> Tuple[str, bool]:
+    """Uses macOS `pmset -g assertions` (zero special permissions required!) to detect:
+    1) Active background calls (FaceTime/avconferenced, Zoom, Discord, WhatsApp, Teams) even when NOT frontmost!
+    2) Active video/audio playback (so hands-free video watching isn't falsely marked Idle, while static idle tabs ARE!).
+    Returns (bg_call_app, is_media_active).
+    """
+    try:
+        proc = subprocess.run(
+            ["pmset", "-g", "assertions"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if proc.returncode != 0:
+            return "", False
+        out = proc.stdout
+    except Exception:
+        return "", False
+
+    bg_call = ""
+    media_active = False
+
+    # Inspect only active assertion lines (e.g. "pid 512(avconferenced): ... PreventUserIdleDisplaySleep ...")
+    for line in out.splitlines():
+        low = line.lower()
+        if "pid " not in low:
+            continue
+        is_active_assertion = any(
+            k in low
+            for k in (
+                "preventuseridledisplaysleep",
+                "preventuseridlesystemsleep",
+                "noidlesleepassertion",
+                "displaywake",
+                "audio",
+                "video",
+                "call",
+                "camera",
+                "mic",
+            )
+        )
+        if not is_active_assertion:
+            continue
+
+        if not bg_call:
+            for call_name, markers in CALL_PROCESS_PATTERNS:
+                if any(m in low for m in markers):
+                    # Avoid false positive when Discord/WhatsApp just sits idle without audio/display sleep prevention
+                    if call_name in ("Discord", "WhatsApp") and "display" not in low and "audio" not in low and "mic" not in low:
+                        continue
+                    bg_call = call_name
+                    media_active = True
+                    break
+
+        if any(m in low for m in ("video wake lock", "coreaudiod", "playing audio", "preventuseridledisplaysleep")):
+            media_active = True
+
+    return bg_call, media_active
+
+
 def get_frontmost_app_and_window() -> Tuple[Optional[str], str, Optional[str]]:
     script = """
     tell application "System Events"
@@ -78,15 +146,34 @@ def get_frontmost_app_and_window() -> Tuple[Optional[str], str, Optional[str]]:
     return app_name or None, win_title, None
 
 
-def get_browser_tab(app_name: str) -> Tuple[str, str, Optional[str]]:
+def get_browser_tab(app_name: str, expected_win_title: str = "") -> Tuple[str, str, Optional[str]]:
     if app_name in CHROME_FAMILY:
+        # Improved multi-window Chrome AppleScript:
+        # Iterates visible non-minimized windows and prefers exact title match with System Events focused window,
+        # avoiding Chrome's notorious bug where `front window` gets stuck on Window 1 across Spaces/Profiles!
+        escaped_hint = (expected_win_title or "").replace("\\", "\\\\").replace('"', '\\"')[:120]
         script = f"""
         tell application "{app_name}"
-            if (count of windows) > 0 then
-                set tabUrl to URL of active tab of front window
-                set tabTitle to title of active tab of front window
-                return tabUrl & "|||" & tabTitle
-            end if
+            if (count of windows) = 0 then return ""
+            set hintTitle to "{escaped_hint}"
+            set fallbackUrl to ""
+            set fallbackTitle to ""
+            repeat with w in windows
+                try
+                    if visible of w is true and minimized of w is false then
+                        set tUrl to URL of active tab of w
+                        set tTitle to title of active tab of w
+                        if fallbackUrl is "" then
+                            set fallbackUrl to tUrl
+                            set fallbackTitle to tTitle
+                        end if
+                        if hintTitle is not "" and (hintTitle contains tTitle or tTitle contains hintTitle) then
+                            return tUrl & "|||" & tTitle
+                        end if
+                    end if
+                end try
+            end repeat
+            return fallbackUrl & "|||" & fallbackTitle
         end tell
         """
     elif app_name == "Safari":
@@ -141,7 +228,6 @@ def sanitize_url_and_domain(raw_url: str) -> Tuple[str, str]:
         domain = (parsed.netloc or "").lower()
         if domain.startswith("www."):
             domain = domain[4:]
-        # Keep YouTube video ID so we know exact video, strip other noisy query params
         if "youtube.com" in domain and parsed.path == "/watch":
             qs = parse_qs(parsed.query)
             vid = qs.get("v", [""])[0]
@@ -158,6 +244,14 @@ class PassiveCollector:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._browser_ext_state: Dict[str, Any] = {
+            "received_at": 0.0,
+            "url": "",
+            "title": "",
+            "audible": False,
+            "incognito": False,
+            "bg_audible_tabs": [],
+        }
         self.status: Dict[str, Any] = {
             "running": False,
             "paused": False,
@@ -166,7 +260,28 @@ class PassiveCollector:
             "last_poll_at": "",
             "last_event": None,
             "polls_count": 0,
+            "extension_connected": False,
+            "bg_call_app": "",
         }
+
+    def receive_browser_heartbeat(self, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            self._browser_ext_state = {
+                "received_at": time.time(),
+                "url": str(payload.get("url") or ""),
+                "title": str(payload.get("title") or ""),
+                "audible": bool(payload.get("audible", False)),
+                "incognito": bool(payload.get("incognito", False)),
+                "bg_audible_tabs": payload.get("bg_audible_tabs") or [],
+            }
+            self.status["extension_connected"] = True
+
+    def _get_fresh_ext_state(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            st = dict(self._browser_ext_state)
+        if time.time() - float(st.get("received_at", 0.0)) <= 15.0:
+            return st
+        return None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -184,10 +299,12 @@ class PassiveCollector:
 
     def get_status(self) -> Dict[str, Any]:
         settings = db.get_all_settings()
+        ext_fresh = self._get_fresh_ext_state() is not None
         with self._lock:
             st = dict(self.status)
         st["paused"] = bool(settings.get("collector_paused", False))
         st["poll_interval_sec"] = int(settings.get("poll_interval_sec", 5))
+        st["extension_connected"] = ext_fresh
         return st
 
     def _run_loop(self) -> None:
@@ -222,7 +339,10 @@ class PassiveCollector:
         ts = now.isoformat(timespec="seconds")
         day_str = now.date().isoformat()
         idle_sec = get_idle_seconds()
-        idle_threshold = int(settings.get("idle_threshold_sec", 120))
+        base_idle_threshold = int(settings.get("idle_threshold_sec", 120))
+
+        bg_call_app, pm_media_active = detect_background_activity()
+        ext_state = self._get_fresh_ext_state()
 
         app_name, win_title, err = get_frontmost_app_and_window()
         if err or not app_name:
@@ -235,18 +355,49 @@ class PassiveCollector:
                 )
             return
 
+        # If FaceTime/Zoom is itself frontmost, don't duplicate it as bg_call_app
+        if bg_call_app and app_name.lower() == bg_call_app.lower():
+            bg_call_app = ""
+
         url = ""
         domain = ""
         page_title = ""
         browser_err = None
+        is_incognito = False
+        tab_audible = False
 
-        if app_name in CHROME_FAMILY or app_name == "Safari":
-            raw_url, tab_title, browser_err = get_browser_tab(app_name)
+        if app_name in CHROME_FAMILY:
+            # Prefer 100% accurate Chrome Extension heartbeat when connected!
+            if ext_state and ext_state.get("url"):
+                is_incognito = bool(ext_state.get("incognito", False))
+                tab_audible = bool(ext_state.get("audible", False))
+                if not is_incognito:
+                    url, domain = sanitize_url_and_domain(ext_state["url"])
+                    page_title = ext_state.get("title") or win_title
+            else:
+                raw_url, tab_title, browser_err = get_browser_tab(app_name, win_title)
+                url, domain = sanitize_url_and_domain(raw_url)
+                page_title = tab_title or win_title
+        elif app_name == "Safari":
+            raw_url, tab_title, browser_err = get_browser_tab(app_name, win_title)
             url, domain = sanitize_url_and_domain(raw_url)
             page_title = tab_title or win_title
 
         media_title, media_artist = get_spotify_now_playing()
         media_app = "Spotify" if media_title else ""
+
+        # If Spotify isn't playing, check if Chrome Extension reports an audible background YouTube/Kick/media tab
+        if not media_title and ext_state:
+            bg_tabs: List[Dict[str, Any]] = ext_state.get("bg_audible_tabs") or []
+            for bt in bg_tabs:
+                bt_title = (bt.get("title") or "").strip()
+                bt_url = (bt.get("url") or "").strip()
+                if bt_title and bt_url != url:
+                    media_title = bt_title[:140]
+                    _, bt_dom = sanitize_url_and_domain(bt_url)
+                    media_artist = bt_dom or "Chrome (Ses)"
+                    media_app = "Chrome"
+                    break
 
         # Ignore Lucid's own dashboard tab so reviewing your day doesn't skew stats
         if domain in ("127.0.0.1:4789", "localhost:4789") or "Lucid —" in (page_title or win_title):
@@ -254,13 +405,20 @@ class PassiveCollector:
                 self.status["last_poll_at"] = ts
                 self.status["permission_issue"] = False
                 self.status["permission_message"] = ""
+                self.status["bg_call_app"] = bg_call_app
             return
+
+        # Dynamic smart idle threshold:
+        # - Video/audio playing or active call -> allow hands-free watching/talking (up to 300s)
+        # - Static page (Gemini, docs, Chrome tab left open) -> mark Idle quickly (60s) so ghost tabs NEVER inflate hours!
+        is_media_or_call = pm_media_active or tab_audible or bool(bg_call_app) or (app_name in ("FaceTime", "Zoom", "Discord"))
+        effective_idle_threshold = max(base_idle_threshold, 300) if is_media_or_call else min(base_idle_threshold, 60)
 
         # Apply privacy filters
         privacy_apps = [a.lower() for a in settings.get("privacy_apps", [])]
         privacy_domains = [d.lower() for d in settings.get("privacy_domains", [])]
 
-        is_private = False
+        is_private = is_incognito
         if app_name.lower() in privacy_apps:
             is_private = True
         if domain and any(pd in domain for pd in privacy_domains):
@@ -283,8 +441,10 @@ class PassiveCollector:
                 "idle_seconds": idle_sec,
                 "duration_seconds": interval,
                 "is_demo": 0,
+                "source": "live",
+                "bg_call_app": bg_call_app,
             }
-        elif idle_sec >= idle_threshold:
+        elif idle_sec >= effective_idle_threshold:
             event = {
                 "timestamp": ts,
                 "day": day_str,
@@ -299,6 +459,8 @@ class PassiveCollector:
                 "idle_seconds": idle_sec,
                 "duration_seconds": interval,
                 "is_demo": 0,
+                "source": "live",
+                "bg_call_app": bg_call_app,
             }
         else:
             event = {
@@ -315,6 +477,8 @@ class PassiveCollector:
                 "idle_seconds": idle_sec,
                 "duration_seconds": interval,
                 "is_demo": 0,
+                "source": "live",
+                "bg_call_app": bg_call_app,
             }
 
         db.insert_event(event)
@@ -323,7 +487,8 @@ class PassiveCollector:
             self.status["last_poll_at"] = ts
             self.status["last_event"] = event
             self.status["polls_count"] = int(self.status.get("polls_count", 0)) + 1
-            if browser_err:
+            self.status["bg_call_app"] = bg_call_app
+            if browser_err and not ext_state:
                 self.status["permission_issue"] = True
                 self.status["permission_message"] = (
                     f"{app_name} sekme bilgisi alınamadı. macOS Otomasyon iznini onaylayın."

@@ -70,59 +70,82 @@
     <!-- Main Content Views -->
     <main class="main-content">
 
-      <!-- VIEW 1: CLEAN OVERVIEW + PREMIERE-STYLE HORIZONTAL TIMELINE -->
+      <!-- VIEW 1: DAILY STORY HERO + PREMIERE-STYLE HORIZONTAL TIMELINE -->
       <section id="view-timeline" class="view active">
-        <!-- 1. Calm 2-Card Summary: Activity Type (intent) + Apps/Platforms -->
-        <div class="overview-grid">
-          <div class="card overview-card">
-            <div class="card-header" style="margin-bottom:10px;">
-              <div>
-                <div class="card-label">Aktivite Dağılımı (Niyet Bazlı)</div>
-                <div class="overview-total-row">
-                  <span class="overview-total" id="totalActiveTime">0 dk</span>
-                  <span class="score-pill" id="scorePill">Niyet: 0</span>
-                </div>
+        <!-- 1. FIRST-GLANCE DAILY STORY HERO CARD -->
+        <div class="card story-hero-card">
+          <div class="story-hero-top">
+            <div>
+              <div class="story-hero-eyebrow">Günün Özeti</div>
+              <div class="story-stats-strip">
+                <span class="story-stat-pill primary" id="statScreenTime">🖥 0 dk</span>
+                <span class="story-stat-pill" id="statBounds">🌅 — → —</span>
+                <span class="story-stat-pill" id="statOffline">🌙 Offline: —</span>
+                <span class="score-pill" id="scorePill">Niyet: 0</span>
               </div>
-              <span class="muted small" id="longestBlockHint">En uzun odak: —</span>
             </div>
-            <div class="activity-bar" id="activityStackedBar"></div>
-            <div class="activity-legend" id="activityLegend"></div>
+            <button class="btn btn-sm btn-primary" id="heroAiStoryBtn" title="AI ile günün içeriğini özetle ve büyük konu bloklarına ayır">
+              ✨ AI ile Günü Özetle
+            </button>
           </div>
 
-          <div class="card overview-card">
-            <div class="card-header" style="margin-bottom:10px;">
-              <div>
-                <div class="card-label">Uygulama &amp; Platform Süreleri</div>
-                <p class="muted small">Detayını açmak için herhangi birine tıkla</p>
-              </div>
-            </div>
-            <div class="app-bars-list" id="appBarsList"></div>
+          <p class="story-narrative" id="storyNarrative">Yükleniyor...</p>
+
+          <div class="story-offline-row hidden" id="storyOfflineRow">
+            <span class="muted small" style="flex-shrink:0;">Offline aralıklar:</span>
+            <div class="offline-chips" id="offlineChips"></div>
+          </div>
+
+          <div class="attention-section">
+            <div class="card-label" style="margin-bottom:10px;">Neye Ne Kadar Vakit Harcadın? (İçerik Bazlı)</div>
+            <div class="attention-list" id="attentionTopicsList"></div>
           </div>
         </div>
 
-        <!-- 2. Premiere Pro–Style Horizontal Multi-Track Zoomable Timeline -->
+        <!-- 2. Main Schedule Stage: Google Calendar 7-Day View (Default) OR Horizontal Premiere View -->
         <div class="card premiere-card">
           <div class="premiere-toolbar">
             <div class="premiere-title-group">
-              <h2>Zaman Çizelgesi</h2>
-              <div class="segmented-control" id="timelineModeSwitch">
+              <div class="segmented-control" id="scheduleLayoutSwitch">
+                <button class="seg-btn active" data-layout="calendar">📅 Haftalık Takvim</button>
+                <button class="seg-btn" data-layout="premiere">🎬 Yatay Katmanlar</button>
+              </div>
+
+              <!-- Week navigation (shown in Calendar layout) -->
+              <div class="week-nav" id="weekNavBar">
+                <button class="icon-btn" id="prevWeekBtn" title="Önceki hafta">‹</button>
+                <span class="week-nav-label" id="weekLabel">—</span>
+                <button class="icon-btn" id="nextWeekBtn" title="Sonraki hafta">›</button>
+                <span class="muted small" id="weekTotalBadge"></span>
+              </div>
+
+              <!-- Track mode (shown in Horizontal Premiere layout) -->
+              <div class="segmented-control hidden" id="timelineModeSwitch">
                 <button class="seg-btn active" data-mode="app">Uygulama Katmanları</button>
                 <button class="seg-btn" data-mode="activity">Aktivite Katmanları</button>
               </div>
             </div>
 
             <div class="zoom-controls">
-              <button class="btn btn-sm btn-primary-outline" id="aiNameTopicsBtn" title="AI ile tüm günü 4-10 büyük, anlaşılır konu bloğuna ayır">✨ AI ile Büyük Resmi Çıkar</button>
-              <span class="muted small" style="margin-left:6px;">Zoom:</span>
-              <button class="zoom-btn active" data-zoom="1">1×</button>
-              <button class="zoom-btn" data-zoom="2">2×</button>
-              <button class="zoom-btn" data-zoom="4">4×</button>
-              <button class="zoom-btn" data-zoom="8">8×</button>
-              <input type="range" id="zoomSlider" min="1" max="12" step="0.25" value="1" class="zoom-slider" aria-label="Timeline zoom" />
+              <button class="btn btn-sm btn-primary-outline" id="aiNameTopicsBtn" title="AI ile seçili günü 4-9 büyük, anlaşılır konu bloğuna ayır">✨ AI ile Büyük Resmi Çıkar</button>
+              <div class="premiere-zoom-only hidden" id="premiereZoomGroup" style="display:flex;align-items:center;gap:5px;">
+                <span class="muted small" style="margin-left:6px;">Zoom:</span>
+                <button class="zoom-btn active" data-zoom="1">1×</button>
+                <button class="zoom-btn" data-zoom="2">2×</button>
+                <button class="zoom-btn" data-zoom="4">4×</button>
+                <button class="zoom-btn" data-zoom="8">8×</button>
+                <input type="range" id="zoomSlider" min="1" max="12" step="0.25" value="1" class="zoom-slider" aria-label="Timeline zoom" />
+              </div>
             </div>
           </div>
 
-          <div class="premiere-shell" id="premiereShell">
+          <!-- A. Google Calendar–Style 7-Day Vertical Grid -->
+          <div class="gcal-wrap" id="gcalWrap">
+            <!-- Dynamically rendered 7-day Google Calendar grid -->
+          </div>
+
+          <!-- B. Horizontal Multi-Track Premiere Timeline (optional toggle) -->
+          <div class="premiere-shell hidden" id="premiereShell">
             <!-- Dynamically rendered: Left Track Labels + Right Zoomable Horizontal Ruler & Lanes -->
           </div>
           <div class="premiere-hover-tip hidden" id="premiereHoverTip"></div>
@@ -149,7 +172,31 @@
           </div>
         </div>
 
-        <!-- 3. Quiet Footer: Daily Intention + Compact Insights / Optional AI -->
+        <!-- 3. Secondary Breakdown: Activity Type & Apps/Platforms -->
+        <div class="overview-grid">
+          <div class="card overview-card">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
+                <div class="card-label">Aktivite Tipi (Aktif Çalışma vs Pasif Tüketim)</div>
+              </div>
+              <span class="muted small" id="longestBlockHint">En uzun odak: —</span>
+            </div>
+            <div class="activity-bar" id="activityStackedBar"></div>
+            <div class="activity-legend" id="activityLegend"></div>
+          </div>
+
+          <div class="card overview-card">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
+                <div class="card-label">Uygulama &amp; Platform Süreleri</div>
+                <p class="muted small">Detayını açmak için herhangi birine tıkla</p>
+              </div>
+            </div>
+            <div class="app-bars-list" id="appBarsList"></div>
+          </div>
+        </div>
+
+        <!-- 4. Quiet Footer: Daily Intention + Compact Insights / Optional AI -->
         <div class="card intention-bar">
           <span class="intention-tag">Bugünün Niyeti</span>
           <input
@@ -286,7 +333,17 @@
 
             <div class="settings-row">
               <div>
-                <div class="setting-title">3. YouTube Takeout (Mac + iPhone + TV Tüm Geçmiş)</div>
+                <div class="setting-title">3. FaceTime &amp; Arama Geçmişi (<code>CallHistory.storedata</code> — Birebir Süre)</div>
+                <div class="muted small" id="facetimeImportStatus">Durum kontrol ediliyor...</div>
+              </div>
+              <button class="btn btn-sm btn-primary-outline" id="importFacetimeBtn">FaceTime Geçmişini İçe Aktar</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="settings-row">
+              <div>
+                <div class="setting-title">4. YouTube Takeout (Mac + iPhone + TV Tüm Geçmiş)</div>
                 <div class="muted small" id="ytTakeoutStatus">
                   <a href="https://takeout.google.com" target="_blank" rel="noopener" style="color:#93c5fd;">takeout.google.com</a>
                   → YouTube ve YouTube Music → Geçmiş (JSON formatı) → <code>watch-history.json</code> dosyasını yükle.
@@ -304,10 +361,23 @@
           </div>
 
           <div class="card">
-            <h2>Canlı Takipçi &amp; Veri Kontrolü</h2>
+            <h2>Canlı Takipçi &amp; Veri Doğruluğu</h2>
             <p class="muted small" style="margin-bottom:14px;">
               Tüm veriler yalnızca bu Mac’teki lokal <code>data/lucid.db</code> veritabanında saklanır.
+              Arka plan görüşmeleri (FaceTime/Zoom) otomatik algılanır; statik sekmeler 60 sn hareketsizlikte boşta sayılır.
             </p>
+            <div class="settings-row">
+              <div>
+                <div class="setting-title">Lucid Lokal Chrome Eklentisi (Çoklu Pencere %100 Doğruluk)</div>
+                <div class="muted small" id="extBridgeStatus">
+                  Durum kontrol ediliyor... (<code>chrome://extensions</code> → Geliştirici modu → Paketlenmemiş öğe yükle → <code>lucid/chrome-extension</code>)
+                </div>
+              </div>
+              <span class="mini-pill" id="extBridgeBadge">Kontrol...</span>
+            </div>
+
+            <div class="divider"></div>
+
             <div class="settings-row">
               <div>
                 <div class="setting-title">Örnek Gün Verisi</div>
@@ -367,9 +437,10 @@
               <div class="form-group">
                 <label for="setAiProvider">AI Sağlayıcı</label>
                 <select id="setAiProvider" class="input">
-                  <option value="none">Kapalı (Yalnızca Lokal Motor)</option>
-                  <option value="gemini">Google Gemini API</option>
+                  <option value="gemini">Google Gemini API (AI Studio veya Vertex Express)</option>
                   <option value="openai">OpenAI API</option>
+                  <option value="ollama">Lokal AI (Ollama — 127.0.0.1:11434)</option>
+                  <option value="none">Kapalı (Yapay Zeka Yok)</option>
                 </select>
               </div>
               <div class="form-group">
