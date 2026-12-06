@@ -1,0 +1,14 @@
+# Personal local database (contains private browsing history & API keys!)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# macOS & env
+.DS_Store
+.env
