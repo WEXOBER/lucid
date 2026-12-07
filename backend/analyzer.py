@@ -1525,21 +1525,33 @@ def _build_big_picture_chapters(
     for g in final_groups:
         g_clips = sorted(g["clips"], key=lambda c: c["start_sec"])
         topic_secs: Dict[str, int] = defaultdict(int)
-        tok_counts: Dict[str, int] = defaultdict(int)
+        tok_secs: Dict[str, int] = defaultdict(int)
         tok_display: Dict[str, str] = {}
+        item_secs: Dict[str, int] = defaultdict(int)
+        item_display: Dict[str, str] = {}
         sites: List[str] = []
 
         for c in g_clips:
-            topic_secs[c["topic_id"]] += c["duration_seconds"]
+            dur_c = int(c.get("duration_seconds") or 0)
+            topic_secs[c["topic_id"]] += dur_c
             sn = c.get("domain") or c.get("app_name") or ""
             if sn and sn not in sites:
                 sites.append(sn)
+            # Clean & privacy-sanitize title for duration-weighted dominant activity naming
+            _, safe_t = _sanitize_for_ai(sn, str(c.get("title") or ""))
+            clean_t = re.sub(r"^\(\d+\)\s*", "", safe_t).strip()
+            clean_t = re.sub(r"\s*[-–—]\s*(YouTube|Google Chrome|Google Search)\s*$", "", clean_t, flags=re.I).strip()
+            if clean_t:
+                key_t = clean_t.lower()[:34]
+                item_secs[key_t] += dur_c
+                if key_t not in item_display or len(clean_t) < len(item_display[key_t]):
+                    item_display[key_t] = clean_t[:36]
             seen_c = set()
             for tok in c.get("subject_tokens") or []:
                 low = tok.lower()
                 if low not in seen_c:
                     seen_c.add(low)
-                    tok_counts[low] += 1
+                    tok_secs[low] += dur_c
                     tok_display.setdefault(low, tok)
 
         non_web = {k: v for k, v in topic_secs.items() if k != "web"}
@@ -1550,19 +1562,27 @@ def _build_big_picture_chapters(
         )
         meta = TOPIC_CATALOG.get(dom_topic, TOPIC_CATALOG["web"])
 
-        recurring = sorted(
-            [(cnt, low) for low, cnt in tok_counts.items() if cnt >= 2],
-            key=lambda x: (-x[0], -len(x[1])),
-        )
-
-        if recurring:
-            kws = " / ".join(tok_display[low] for _, low in recurring[:2])
-            auto_title = f"{meta['icon']} {meta['short']}: {kws}"
-        elif len(g_clips) == 1:
-            auto_title = f"{meta['icon']} {g_clips[0]['title'][:42]}"
+        # Always name the block strictly by the 1–2 activities with the MOST time spent inside this block!
+        top_items = sorted(item_secs.items(), key=lambda x: -x[1])
+        total_block_dur = max(1, sum(item_secs.values()))
+        if top_items:
+            t1_key, t1_sec = top_items[0]
+            t1_name = item_display[t1_key]
+            if len(top_items) >= 2 and top_items[1][1] >= max(300, total_block_dur * 0.25):
+                t2_name = item_display[top_items[1][0]]
+                if t2_name.lower()[:12] != t1_name.lower()[:12]:
+                    auto_title = f"{meta['icon']} {t1_name[:22]} & {t2_name[:20]}"
+                else:
+                    auto_title = f"{meta['icon']} {t1_name[:40]}"
+            else:
+                auto_title = f"{meta['icon']} {t1_name[:42]}"
         else:
-            top_clip = max(g_clips, key=lambda c: c["duration_seconds"])
-            auto_title = f"{meta['icon']} {meta['short']}: {top_clip['title'][:36]}"
+            top_toks = sorted(tok_secs.items(), key=lambda x: -x[1])
+            if top_toks:
+                kws = " & ".join(tok_display[low] for low, _ in top_toks[:2])
+                auto_title = f"{meta['icon']} {kws[:40]}"
+            else:
+                auto_title = f"{meta['icon']} {meta['short']}"
 
         ivs = sorted((c["start_sec"], c["end_sec"]) for c in g_clips if c["end_sec"] > c["start_sec"])
         active_sec = 0
@@ -2601,7 +2621,8 @@ def run_ai_topic_naming(day_str: str) -> Dict[str, Any]:
         "   - 'minutes' değeri, 'time_ranges' aralıklarının gerçek toplam dakikasına sadık kalsın.\n"
         "   - Her öğe: {title, icon, minutes, category, detail, time_ranges}.\n\n"
         "3) 'chapters': 7 günlük Google Calendar görünümü için günü kronolojik olarak **4 ile 9 arasında BÜYÜK, SOMUT KONU BLOĞUNA** ayır.\n"
-        "   - Günün başından EN SON AKTİF SAATİNE kadar kapsa; saatler çakışmasın; başlıklar spesifik olsun.\n\n"
+        "   - Günün başından EN SON AKTİF SAATİNE kadar kapsa; saatler çakışmasın; başlıklar spesifik olsun.\n"
+        "   - **KRİTİK KURAL:** Her bloğun `'title'` başlığı, o saat aralığında **EN ÇOK DAKİKA HARCANAN** 1 veya 2 ana işi/içeriği birebir yansıtmalı! Kısa (2–5 dk) yan sekmeleri değil, en uzun süre geçirilen ana aktiviteyi başlık yap.\n\n"
         "'category' şunlardan biri olmalı: gaming, shopping, coding, ai, study, social, video, communication, music, web\n\n"
         "Yalnızca geçerli JSON döndür:\n"
         '{"narrative": "Erdem, bugün ...\\n\\n### 🌅 Sabah & Öğle\\n- **11:39–12:45 (1 sa 6 dk):** ...", "attention_topics": [{"title": "Abimle FaceTime Görüşmeleri", "icon": "📞", "minutes": 89, "category": "communication", "detail": "13:26 kısa ve 14:32 uzun görüntülü görüşme", "time_ranges": ["13:26–13:32", "14:32–15:55"]}], "chapters": [{"start_hhmm": "11:39", "end_hhmm": "12:45", "title": "📈 Altın & Cihat Çiçek", "summary": "Kısa somut özet", "category": "web"}]}\n\n'
@@ -2774,10 +2795,10 @@ _ENTERTAINMENT_SKIP_DOMAINS = (
 
 
 def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
-    """Automatically extracts durable Knowledge Dots (filtering out pure entertainment!)
-    from a day's consumed YouTube videos, Google searches, Wikipedia, articles & AI learning chats,
-    attaches exact timestamped consumption logs (`dot_logs`), merges recurring topics into existing
-    living Dots, and auto-links related concepts in the Obsidian-style Second Brain Graph.
+    """Automatically extracts a rich Obsidian-style Knowledge Graph focusing strongly on
+    informative YouTube videos, Google searches, Wikipedia, articles & study sessions
+    (strictly filtering out pure entertainment). Attaches exact timestamped `dot_logs`
+    and automatically connects related videos/concepts with semantic links.
     """
     day = analyze_day(day_str)
     event_count = db.get_day_event_count(day_str)
@@ -2788,86 +2809,145 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
         ):
             continue
         all_clips.extend(tr.get("clips") or [])
-    all_clips.sort(key=lambda c: c["start_sec"])
 
-    # Filter out obvious pure entertainment / login / private sites before sending to AI
-    candidates: List[Dict[str, Any]] = []
-    knowledge_lines: List[str] = []
+    # Also pull raw YouTube watch & Google search events for this day so NO informative video/search is ever lost!
+    raw_events = db.get_events_for_day(day_str)
+    for ev in raw_events:
+        url = (ev.get("url") or "").strip()
+        low_url = url.lower()
+        if "youtube.com/watch" in low_url or "youtu.be/" in low_url or "google.com/search" in low_url:
+            ts = ev.get("timestamp") or ""
+            hhmm = ts[11:16] if len(ts) >= 16 else ""
+            dur_s = max(15, int(ev.get("duration_seconds") or 30))
+            vid = _extract_youtube_video_id(url)
+            all_clips.append(
+                {
+                    "start_sec": _hhmm_to_sec(hhmm) if hhmm else 0,
+                    "start_hhmm": hhmm,
+                    "end_hhmm": _sec_to_hhmm((_hhmm_to_sec(hhmm) if hhmm else 0) + dur_s) if hhmm else "",
+                    "duration_seconds": dur_s,
+                    "title": (ev.get("page_title") or ev.get("window_title") or "").strip(),
+                    "domain": (ev.get("domain") or "").strip(),
+                    "app_name": (ev.get("app_name") or "").strip(),
+                    "url": url,
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else "",
+                }
+            )
+
+    all_clips.sort(key=lambda c: c.get("start_sec", 0))
+
+    # Clean, deduplicate & sum duration per unique video/search/topic so YouTube notification counts like "(2000)" never waste slots!
+    dedup_map: Dict[str, Dict[str, Any]] = {}
     for c in all_clips:
         raw_src = (c.get("domain") or c.get("app_name") or "").strip()
         raw_title = (c.get("title") or "").strip()
+        url = (c.get("url") or "").strip()
+        if "127.0.0.1" in url or "localhost:" in url or "/shorts/" in url.lower():
+            continue
         src, title = _sanitize_for_ai(raw_src, raw_title)
-        low = f"{src} {title}".lower()
+        # Strip YouTube unread counters "(2000) " and trailing " - YouTube" / " - Google Search"
+        title = re.sub(r"^\(\d+\)\s*", "", title).strip()
+        title = re.sub(r"\s*[-–—]\s*(YouTube|Google Search|Google'da Ara|Google Arama)\s*$", "", title, flags=re.I).strip()
+        low = f"{src} {title} {url}".lower()
         if any(sk in low for sk in _ENTERTAINMENT_SKIP_DOMAINS):
             continue
         if len(title) < 4 or title.lower() in (
             "google", "youtube", "google chrome", "new tab", "yeni sekme", "gemini", "terminal",
-            "google takvim", "google calendar", "whatsapp", "gmail", "lucid"
+            "google takvim", "google calendar", "whatsapp", "gmail", "lucid", "subscriptions", "abonelikler"
         ):
             continue
-        if "127.0.0.1" in (c.get("url") or "") or "localhost:" in (c.get("url") or ""):
-            continue
-        dur_s = max(15, int(c.get("duration_seconds") or 60))
-        idx = len(candidates)
-        if idx >= 65:
-            break
-        candidates.append(
-            {
-                "idx": idx,
+
+        vid = _extract_youtube_video_id(url)
+        is_yt = bool(vid) or ("youtube.com/watch" in url.lower())
+        is_gsearch = "google.com/search" in url.lower()
+        is_edu = any(k in low for k in ("wikipedia", "arxiv", "sowiso", "brightspace", "radboud", "github.com", "medium.com", "substack"))
+
+        # Deduplication key: YouTube video ID if video, else normalized title
+        if vid:
+            dkey = f"yt:{vid}"
+        else:
+            dkey = f"txt:{re.sub(r'[^a-z0-9çğıöşü]+', ' ', title.lower()).strip()[:64]}"
+
+        dur_s = max(15, int(c.get("duration_seconds") or 45))
+        tier = 1 if is_yt else (2 if (is_gsearch or is_edu) else 3)
+
+        if dkey in dedup_map:
+            ex = dedup_map[dkey]
+            ex["duration_seconds"] += dur_s
+            if c.get("end_hhmm") and (not ex["end_hhmm"] or c["end_hhmm"] > ex["end_hhmm"]):
+                ex["end_hhmm"] = c["end_hhmm"]
+            if not ex["url"] and url:
+                ex["url"] = url[:400]
+            if not ex["thumbnail_url"] and c.get("thumbnail_url"):
+                ex["thumbnail_url"] = c["thumbnail_url"][:300]
+            if len(title) > len(ex["title"]):
+                ex["title"] = title[:180]
+        else:
+            dedup_map[dkey] = {
                 "day": day_str,
                 "start_hhmm": c.get("start_hhmm") or "",
                 "end_hhmm": c.get("end_hhmm") or "",
                 "duration_seconds": dur_s,
                 "title": title[:180],
-                "source": src[:60],
-                "url": (c.get("url") or "")[:400],
-                "thumbnail_url": (c.get("thumbnail_url") or "")[:300],
+                "source": ("YouTube" if is_yt else ("Google Arama" if is_gsearch else src))[:60],
+                "url": url[:400],
+                "thumbnail_url": (c.get("thumbnail_url") or (f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else ""))[:300],
+                "tier": tier,
             }
-        )
-        dur_m = max(1, round(dur_s / 60))
+
+    # Prioritize Tier 1 (YouTube videos) -> Tier 2 (Google searches & edu) -> Tier 3 (other), longest first within each tier
+    ranked = sorted(dedup_map.values(), key=lambda x: (x["tier"], -x["duration_seconds"]))[:75]
+
+    candidates: List[Dict[str, Any]] = []
+    knowledge_lines: List[str] = []
+    for idx, item in enumerate(ranked):
+        item["idx"] = idx
+        candidates.append(item)
+        dur_m = max(1, round(item["duration_seconds"] / 60))
         knowledge_lines.append(
-            f"[{idx}] {c.get('start_hhmm', '')}-{c.get('end_hhmm', '')} ({dur_m}dk) [{src}] {title[:85]}"
+            f"[{idx}] {item['start_hhmm']}-{item['end_hhmm']} ({dur_m}dk) [{item['source']}] {item['title'][:90]}"
         )
 
     if not candidates:
         db.mark_graph_day_synced(day_str, event_count)
         return {"ok": True, "created_count": 0, "merged_count": 0, "links_created": 0, "model": "skip-empty"}
 
-    # Provide existing Dots so AI can merge recurring topics OR build Obsidian-style semantic links!
+    # Provide existing Dots so AI can link related concepts & merge only exact duplicates
     existing_dots = db.list_dots()
     existing_digest = [
         f"ID={d['id']}: {d['title']} (#{', #'.join((d.get('tags') or [])[:3])})"
-        for d in existing_dots[:50]
+        for d in existing_dots[:70]
     ]
 
     prompt = (
-        f"Sen kullanıcının tükettiği içeriklerden otomatik büyüyen Obsidian tarzı İkinci Beyin (Knowledge Graph) küratörüsün.\n"
-        f"Aşağıda {day_str} gününde kullanıcının izlediği/okuduğu/araştırdığı içerikler `[indeks]` numarasıyla listelenmiştir.\n\n"
-        "GÖREVİN:\n"
-        "1) **SADECE BİLGİ / ÖĞRENME / KAVRAM / PROJE / KÜLTÜR-SANAT / FİNANS-ARAŞTIRMA değeri olanları seç** (en fazla 5 konu; eğer gün tamamen eğlence/sohbetsa boş liste `[]` döndür!).\n"
-        "   - Eğlence, Twitch/Kick yayını, magazin, dizi/TV (Korra, Netflix vb.), Instagram/X, boş sohbet, rastgele ürün bakma ve sıradan sayfa gezintisini KESİNLİKLE ELE!\n"
-        "2) **TEKRAR EDEN KONULARI BİRLEŞTİR (Çok Önemli!):**\n"
-        "   - Aşağıdaki MEVCUT DOT'LAR listesinde bugünkü konunun BİREBİR devamı olan bir Dot varsa (ör. daha önce 'Lineer Cebir' veya 'Comprehensible Input ile İngilizce' varsa), yeni kopya Dot açma; `'merge_into_existing_id'` alanına o mevcut Dot'un ID numarasını yaz!\n"
-        "   - Eğer konu yeni ve ayrı bir kavramsa `'merge_into_existing_id': null` yap.\n"
-        "3) Her seçilen konu için şu alanları doldur:\n"
-        "   - `'title'`: Net, kalıcı, ansiklopedik Türkçe kavram/konu başlığı (ör. 'Lineer Cebir: Vektör Uzayları ve Dönüşümler', 'Comprehensible Input ile Dil Edinimi', 'Altın ve Kripto Piyasa Analizi').\n"
-        "   - `'summary'`: Konuyu gerçekten öğreten 3–4 maddelik somut Türkçe bilgi notu (`- ...\\n- ...` formatında).\n"
-        "   - `'tags'`: 2–4 küçük harf kavram etiketi (ör. ['lineer-cebir', 'matematik']).\n"
-        "   - `'source_type'`: `'video'` | `'article'` | `'deep_work'` | `'note'`\n"
-        "   - `'source_clip_indices'`: Aşağıdaki listeden bu konuya ait TÜM `[indeks]` numaralarının dizisi (ör. `[0, 1, 4]`) — tüketim süresi ve log bağlantısı buradan hesaplanacak!\n"
-        "   - `'merge_into_existing_id'`: Birebir aynı mevcut konunun devamıysa onun tam sayı ID'si, değilse `null`.\n"
-        "   - `'related_existing_ids'`: Anlamsal olarak ilişkili (ama farklı) mevcut Dot ID'leri (ör. `[3, 7]`).\n"
-        "   - `'link_reason'`: İlişkinin kısa ve doğal Türkçe nedeni (ASLA 'ID21' gibi ID numarası yazma; ör. 'Aynı yatırım stratejisi kümesi', 'İngilizce dil edinimi bağlantısı').\n"
+        f"Sen kullanıcının izlediği **bilgi içerikli YouTube videolarından** ve **Google araştırmalarından** otomatik büyüyen Obsidian tarzı İkinci Beyin (Knowledge Graph) küratörüsün.\n"
+        f"Aşağıda {day_str} gününde tükettiği benzersiz YouTube videoları, Google aramaları ve okumalar `[indeks]` numarasıyla listelenmiştir.\n\n"
+        "GÖREVİN (ÇOK ÖNEMLİ — YOUTUBE & ARAŞTIRMA ODAKLI ZENGİN GRAFİK):\n"
+        "1) **BİLGİ / ÖĞRENME / FİKİR / KÜLTÜR / ANALİZ değeri olan TÜM önemli YouTube videolarını ve Google aramalarını seç** (gün başına **12 konuya kadar** çıkarabilirsin!).\n"
+        "   - NELERİ MUTLAKA KAYDETMELİSİN: Ders/eğitim videoları (Matematik, Lineer Cebir, Yazılım vb.), teknoloji/verimlilik/ADHD/uygulama geliştirme videoları, dil öğrenme/İngilizce stratejileri, finans/altın/kripto/ekonomi analizleri, bilim/tarih/felsefe/psikoloji/edebiyat/şiir, ilginç belgesel/meslek incelemeleri (ör. Google veri merkezi), enstrüman/müzik teorisi ve Google'da merak edilip araştırılan gerçek bilgiler.\n"
+        "   - NELERİ ELEMELİSİN: Saf eğlence, Twitch/Kick/Limonify drama/ban yayınları, dizi/film klipleri, magazin, Instagram/X, boş şaka/meme videoları, oda turu/alışveriş.\n"
+        "2) **AYRI KAVRAMLARI AYRI DOT YAP + BİRBİRİNE BAĞLA:**\n"
+        "   - Farklı ama ilgili bilgi videolarını tek bir geniş torbaya sıkıştırma! Örneğin 'Linear Maps', 'Linear Independence', '5 ADHD Productivity Tools', 'Google Veri Merkezleri' her biri **kendi ayrı Dot'u** olsun ve aralarında `'related_existing_ids'` / `'related_new_titles'` ile anlamsal bağlar kur!\n"
+        "   - `'merge_into_existing_id'` alanını YALNIZCA mevcut listede **birebir aynı video veya tam olarak aynı dar konu** zaten varsa kullan; yeni bir alt kavram veya farklı bir bilgi videosuysa `null` bırakıp ilgili mevcut Dot'a `'related_existing_ids'` ile bağla!\n"
+        "3) Her seçilen Dot için:\n"
+        "   - `'title'`: Net, açıklayıcı Türkçe kavram/video başlığı (ör. 'Lineer Dönüşümler ve Linear Maps', 'ADHD İçin Etkili Verimlilik Araçları', 'Google Belçika Veri Merkezleri ve Altyapısı').\n"
+        "   - `'summary'`: Bu video/araştırmadan akılda kalması gereken 3–4 maddelik somut, öğretici Türkçe bilgi notu (`- ...\\n- ...`).\n"
+        "   - `'tags'`: 2–4 küçük harf kavram etiketi (ör. ['lineer-cebir', 'matematik', 'youtube']).\n"
+        "   - `'source_type'`: YouTube videosuysa `'video'`, Google araması/makale ise `'article'`, ders/kodlama ise `'deep_work'`, diğer `'note'`.\n"
+        "   - `'source_clip_indices'`: Aşağıdaki listeden bu Dot'a ait `[indeks]` numaralarının dizisi (ör. `[0, 3]`).\n"
+        "   - `'merge_into_existing_id'`: Yalnızca birebir aynı dar konunun/videonun devamıysa tam sayı ID, yoksa `null`.\n"
+        "   - `'related_existing_ids'`: İlişkili mevcut Dot ID'leri (ör. `[4, 9]`).\n"
+        "   - `'link_reason'`: Kısa ve doğal Türkçe bağlantı nedeni (ASLA 'ID12' yazma; ör. 'Lineer cebir serisinin ilgili konusu', 'Verimlilik ve odak araçları bağlantısı').\n"
         "   - `'related_new_titles'`: Bugün yeni oluşturduğun diğer Dot başlıklarından ilişkili olanlar.\n\n"
         "MEVCUT SECOND BRAIN DOT'LARI:\n"
         + ("\n".join(existing_digest) if existing_digest else "(Henüz Dot yok)")
-        + "\n\nBUGÜN TÜKETİLEN ADAY İÇERİKLER:\n"
+        + "\n\nBUGÜN TÜKETİLEN YOUTUBE VİDEOLARI & ARAŞTIRMALAR:\n"
         + "\n".join(knowledge_lines)
         + "\n\nYalnızca geçerli JSON döndür:\n"
-        '{"dots": [{"title": "...", "summary": "- Madde 1\\n- Madde 2\\n- Madde 3", "tags": ["etiket1", "etiket2"], "source_type": "video", "source_clip_indices": [0, 2], "merge_into_existing_id": null, "related_existing_ids": [], "link_reason": "", "related_new_titles": []}]}'
+        '{"dots": [{"title": "...", "summary": "- Madde 1\\n- Madde 2\\n- Madde 3", "tags": ["etiket1", "etiket2"], "source_type": "video", "source_clip_indices": [0], "merge_into_existing_id": null, "related_existing_ids": [], "link_reason": "", "related_new_titles": []}]}'
     )
 
-    res = _call_llm(prompt, expect_json=True, timeout=55)
+    res = _call_llm(prompt, expect_json=True, timeout=60)
     if not res.get("ok"):
         return res
 
@@ -2898,7 +2978,6 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
                 except Exception:
                     pass
             if not chosen:
-                # Keyword fallback so every Dot gets real timestamped consumption logs
                 kws = {
                     w for w in re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{4,}", f"{title_text} {' '.join(tag_list)}".lower())
                 }
@@ -2910,7 +2989,7 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
                             break
             return chosen
 
-        for item in raw_dots[:6]:
+        for item in raw_dots[:12]:
             if not isinstance(item, dict) or not (item.get("title") or "").strip():
                 continue
             title = str(item["title"]).strip()[:110]
@@ -2925,7 +3004,7 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
             best_url = next((lg["url"] for lg in matched_logs if lg.get("url")), "")
             total_dur = sum(int(lg.get("duration_seconds") or 0) for lg in matched_logs)
 
-            # Check merge target by ID first, then exact/close title match
+            # Check merge target by ID first, then exact title match
             merge_id = None
             raw_mid = item.get("merge_into_existing_id")
             if raw_mid is not None:
@@ -2941,7 +3020,6 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
             if merge_id is not None:
                 prev = existing_by_id[merge_id]
                 prev_sum = (prev.get("summary") or "").strip()
-                # Enrich existing summary cleanly without repeating identical text
                 if summary and summary.lower() not in prev_sum.lower():
                     if prev_sum:
                         merged_sum = f"{prev_sum}\n\n### 📅 {day_str} Ek Notlar\n{summary}"[:2600]
@@ -2984,7 +3062,6 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
             if matched_logs:
                 db.add_dot_logs(dot_id, matched_logs)
 
-            # Create AI semantic links to existing Dots (cleaning any stray "ID12" text)
             reason = re.sub(r"\bID\s*=?\s*\d+\b", "", str(item.get("link_reason") or "")).strip(" ,.-:")
             if len(reason) < 4:
                 reason = "Anlamsal konu bağlantısı"
@@ -2998,8 +3075,7 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # Connect newly created/touched same-day Dots that AI marked as related
-        for item in raw_dots[:6]:
+        for item in raw_dots[:12]:
             if not isinstance(item, dict) or not (item.get("title") or "").strip():
                 continue
             src_id = touched_by_title.get(str(item["title"]).strip().lower())

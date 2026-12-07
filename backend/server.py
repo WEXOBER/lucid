@@ -177,6 +177,278 @@ class GraphAutoBuilder:
 graph_builder = GraphAutoBuilder()
 
 
+_TASK_PLATFORM_MATCHERS: Dict[str, Any] = {
+    "gemini": ("gemini.google.com", "aistudio.google.com", "gemini"),
+    "youtube": ("youtube.com", "youtu.be", "youtube"),
+    "google": ("google.com/search", "scholar.google", "wikipedia.org", "google arama"),
+    "coding": (
+        "visual studio code", "cursor", "xcode", "terminal", "iterm", "warp",
+        "github.com", "stackoverflow.com", "antigravity", "gitlab.com", "replit",
+    ),
+    "uni": ("sowiso", "brightspace", "radboud", "ru.nl", "canvas", "osiris", "overleaf"),
+    "ai_other": ("chatgpt.com", "claude.ai", "perplexity.ai", "groq.com", "openai.com"),
+    "reading": ("preview", "obsidian", "notion", "arxiv.org", "medium.com", "substack", ".pdf", "antoloji"),
+}
+
+_TASK_STOPWORDS = {
+    "icin", "için", "ile", "veya", "gibi", "daha", "sonra", "once", "önce",
+    "hafta", "tekrar", "tekrari", "tekrarı", "calisma", "çalışma", "calismasi", "çalışması",
+    "odev", "ödev", "ders", "dersi", "konu", "proje", "projesi", "okuma", "video",
+}
+
+
+def _session_matches_platform(plat: str, s_low: str, intent: str, kw_hits: int) -> bool:
+    tokens = _TASK_PLATFORM_MATCHERS.get(plat)
+    if not tokens:
+        return False
+    if not any(tok in s_low for tok in tokens):
+        return False
+    # For YouTube, require learning/deep_focus intent OR keyword match so pure entertainment never fake-drains study tasks!
+    if plat == "youtube" and intent not in ("learning", "deep_focus") and kw_hits == 0:
+        return False
+    return True
+
+
+_BILINGUAL_SYNONYM_GROUPS = [
+    {"linear", "lineer", "algebra", "cebir", "matris", "matrix", "vector", "vektör", "vektor", "sowiso", "eigen"},
+    {"math", "matematik", "calculus", "integral", "turev", "türev"},
+    {"english", "ingilizce", "comprehensible", "vocabulary", "kelime", "ielts", "listening"},
+    {"coding", "kodlama", "programming", "programlama", "python", "javascript", "github", "terminal"},
+    {"finance", "finans", "altın", "altin", "kripto", "crypto", "borsa", "yatırım", "yatirim"},
+    {"physics", "fizik", "chemistry", "kimya", "biology", "biyoloji"},
+    {"psychology", "psikoloji", "philosophy", "felsefe", "history", "tarih"},
+]
+
+
+def _expand_task_keywords(raw_words: set) -> set:
+    expanded = set(raw_words)
+    for grp in _BILINGUAL_SYNONYM_GROUPS:
+        if raw_words.intersection(grp):
+            expanded.update(grp)
+    return expanded
+
+
+def _enrich_tasks_with_liquid(
+    tasks: list,
+    sessions: list,
+    day_str: str,
+    live_status: Dict[str, Any],
+) -> list:
+    now_dt = datetime.now()
+    today_str = date.today().isoformat()
+    live_hay = f"{live_status.get('current_app', '')} {live_status.get('current_title', '')}".lower()
+
+    task_kws: Dict[int, set] = {}
+    auto_secs: Dict[int, float] = {int(t["id"]): 0.0 for t in tasks}
+    source_buckets: Dict[int, Dict[str, float]] = {int(t["id"]): {} for t in tasks}
+
+    for t in tasks:
+        words = set(re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{4,}", (t.get("title") or "").lower())) - _TASK_STOPWORDS
+        task_kws[int(t["id"])] = _expand_task_keywords(words)
+
+    for s in sessions:
+        dur = int(s.get("duration_seconds") or 0)
+        intent = s.get("intent") or ""
+        if dur <= 0 or intent == "idle":
+            continue
+        s_low = f"{s.get('app_name', '')} {s.get('domain', '')} {s.get('title', '')} {s.get('url', '')}".lower()
+        # Ignore obvious pure entertainment / social feeds unless explicitly matched by keyword
+        if intent == "drift" and any(x in s_low for x in ("instagram", "x.com", "twitter", "kick.com", "twitch", "netflix", "skyshowtime")):
+            continue
+
+        scored = []
+        for t in tasks:
+            tid = int(t["id"])
+            kws = task_kws[tid]
+            kw_hits = sum(1 for kw in kws if kw in s_low)
+            plats = t.get("platforms") or []
+            plat_hits = sum(1 for p in plats if _session_matches_platform(p, s_low, intent, kw_hits))
+            score = kw_hits * 12 + plat_hits * 5
+            if score >= 5:
+                scored.append((score, tid))
+
+        if not scored:
+            continue
+        best_score = max(sc for sc, _ in scored)
+        winners = [tid for sc, tid in scored if sc == best_score]
+        share = dur / len(winners)
+        src_label = (s.get("domain") or s.get("app_name") or "Aktivite").replace("www.", "")
+        for tid in winners:
+            auto_secs[tid] += share
+            source_buckets[tid][src_label] = source_buckets[tid].get(src_label, 0.0) + share
+
+    enriched = []
+    for t in tasks:
+        tid = int(t["id"])
+        auto_s = int(round(auto_secs.get(tid, 0.0)))
+        manual_s = int(t.get("manual_seconds") or 0)
+        running_elapsed = 0
+        is_running = bool(t.get("timer_started_at"))
+        if is_running:
+            try:
+                running_elapsed = max(0, int((now_dt - datetime.fromisoformat(t["timer_started_at"])).total_seconds()))
+                running_elapsed = min(running_elapsed, 28800)
+            except Exception:
+                running_elapsed = 0
+        total_manual_s = manual_s + running_elapsed
+        spent_s = auto_s + total_manual_s
+        target_min = int(t.get("target_minutes") or 0)
+        eff_target_s = max(60, (target_min if target_min > 0 else 60) * 60)
+        rem_s = max(0, eff_target_s - spent_s)
+        is_done = bool(t.get("completed"))
+
+        drained_pct = 100.0 if is_done else min(100.0, round((spent_s / eff_target_s) * 100, 1))
+        remaining_pct = 0.0 if is_done else max(0.0, round(100.0 - drained_pct, 1))
+
+        # Check if user is actively draining this task RIGHT NOW (live timer or active matching platform)
+        live_plat_match = False
+        if day_str == today_str and not is_done and not live_status.get("paused"):
+            for p in t.get("platforms") or []:
+                if any(tok in live_hay for tok in _TASK_PLATFORM_MATCHERS.get(p, ())):
+                    live_plat_match = True
+                    break
+
+        top_srcs = sorted(source_buckets[tid].items(), key=lambda x: -x[1])[:3]
+        matched_sources = [f"{nm} · {max(1, round(sc / 60))} dk" for nm, sc in top_srcs if sc >= 30]
+        if total_manual_s >= 30:
+            matched_sources.append(f"Manuel · {max(1, round(total_manual_s / 60))} dk")
+
+        item = dict(t)
+        item.update(
+            {
+                "auto_seconds": auto_s,
+                "manual_seconds": total_manual_s,
+                "spent_seconds": spent_s,
+                "target_seconds": eff_target_s,
+                "remaining_seconds": 0 if is_done else rem_s,
+                "drained_pct": drained_pct,
+                "remaining_pct": remaining_pct,
+                "is_running": is_running,
+                "is_flowing": (is_running or live_plat_match) and remaining_pct > 0,
+                "matched_sources": matched_sources,
+            }
+        )
+        enriched.append(item)
+    return enriched
+
+
+_shield_day_cache: Dict[str, Any] = {"ts": 0.0, "day": "", "focus_sec": 0}
+_ext_bridge_state: Dict[str, Any] = {"last_ping": 0.0, "version": ""}
+
+
+def _get_today_focus_seconds_fast() -> int:
+    today_str = date.today().isoformat()
+    now_ts = time.time()
+    if _shield_day_cache["day"] == today_str and (now_ts - _shield_day_cache["ts"]) < 8.0:
+        tracked = int(_shield_day_cache["focus_sec"])
+    else:
+        try:
+            d_data = analyzer.analyze_day(today_str)
+            tracked = int((d_data.get("summary") or {}).get("focus_seconds") or 0)
+        except Exception:
+            tracked = 0
+        _shield_day_cache["ts"] = now_ts
+        _shield_day_cache["day"] = today_str
+        _shield_day_cache["focus_sec"] = tracked
+
+    # Include manual & live-timer task seconds immediately
+    now_dt = datetime.now()
+    manual_total = 0
+    for t in db.list_tasks(today_str):
+        manual_total += int(t.get("manual_seconds") or 0)
+        if t.get("timer_started_at"):
+            try:
+                el = max(0, int((now_dt - datetime.fromisoformat(t["timer_started_at"])).total_seconds()))
+                manual_total += min(el, 28800)
+            except Exception:
+                pass
+    return tracked + manual_total
+
+
+def _hhmm_to_minutes(hhmm: str, fallback: int) -> int:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", str(hhmm or "").strip())
+    if not m:
+        return fallback
+    return max(0, min(1439, int(m.group(1)) * 60 + int(m.group(2))))
+
+
+def _is_in_bedtime_window(now_dt: datetime, start_hhmm: str = "22:00", end_hhmm: str = "06:00") -> bool:
+    cur_m = now_dt.hour * 60 + now_dt.minute
+    start_m = _hhmm_to_minutes(start_hhmm, 22 * 60)
+    end_m = _hhmm_to_minutes(end_hhmm, 6 * 60)
+    if start_m > end_m:
+        # Overnight window (e.g., 22:00 -> 06:00)
+        return cur_m >= start_m or cur_m < end_m
+    if start_m < end_m:
+        return start_m <= cur_m < end_m
+    return False
+
+
+def _get_shield_state(include_tasks: bool = False) -> Dict[str, Any]:
+    now_dt = datetime.now()
+    today_str = date.today().isoformat()
+    settings = db.get_all_settings()
+    enabled = bool(settings.get("shield_enabled", True))
+    bedtime_enabled = bool(settings.get("shield_bedtime_enabled", True))
+    bedtime_start = str(settings.get("shield_bedtime_start") or "22:00")
+    bedtime_end = str(settings.get("shield_bedtime_end") or "06:00")
+    is_bedtime = bedtime_enabled and _is_in_bedtime_window(now_dt, bedtime_start, bedtime_end)
+
+    domains = [
+        db._normalize_domain_key(d)
+        for d in (settings.get("shield_domains") or db.DEFAULT_SHIELD_DOMAINS)
+        if str(d).strip()
+    ]
+    domains = sorted(set(d for d in domains if d))
+
+    plan = db.get_daily_plan(today_str)
+    target_sec = max(60, int(plan["target_minutes"]) * 60)
+    focus_sec = _get_today_focus_seconds_fast()
+    goal_reached = focus_sec >= target_sec
+    fill_pct = min(100.0, round((focus_sec / target_sec) * 100, 1))
+    passes = db.get_active_shield_passes()
+
+    ext_connected = (time.time() - float(_ext_bridge_state["last_ping"])) < 25.0
+    ext_ver = str(_ext_bridge_state.get("version") or "")
+    ext_shield_ready = ext_connected and ext_ver.startswith("2.")
+
+    active = bool(is_bedtime or (enabled and not goal_reached))
+    block_reason = "bedtime" if is_bedtime else ("focus" if (enabled and not goal_reached) else "unlocked")
+
+    out: Dict[str, Any] = {
+        "today": today_str,
+        "now_hhmm": now_dt.strftime("%H:%M"),
+        "enabled": enabled,
+        "active": active,
+        "block_reason": block_reason,
+        "bedtime_enabled": bedtime_enabled,
+        "bedtime_start": bedtime_start,
+        "bedtime_end": bedtime_end,
+        "is_bedtime": is_bedtime,
+        "goal_reached": goal_reached,
+        "focus_seconds": focus_sec,
+        "target_seconds": target_sec,
+        "target_minutes": int(plan["target_minutes"]),
+        "remaining_seconds": max(0, target_sec - focus_sec),
+        "fill_pct": fill_pct,
+        "user_name": (settings.get("user_name") or "").strip(),
+        "reward_note": (plan.get("reward_note") or "").strip(),
+        "intention": (db.get_reflection(today_str).get("intention") or "").strip(),
+        "blocked_domains": domains,
+        "active_passes": passes,
+        "extension_connected": ext_connected,
+        "extension_version": ext_ver,
+        "extension_shield_ready": ext_shield_ready,
+    }
+    if include_tasks:
+        raw_tasks = db.list_tasks(today_str)
+        day_data = analyzer.analyze_day(today_str)
+        out["tasks"] = _enrich_tasks_with_liquid(
+            raw_tasks, day_data.get("sessions") or [], today_str, collector.get_status()
+        )
+    return out
+
+
 def _export_dots_markdown() -> str:
     graph = db.get_graph_data()
     dots = graph["nodes"]
@@ -318,18 +590,22 @@ class LucidHandler(BaseHTTPRequestHandler):
             day_str = (qs.get("date") or [date.today().isoformat()])[0]
             plan = db.get_daily_plan(day_str)
             ref = db.get_reflection(day_str)
-            tasks = db.list_tasks(day_str)
+            raw_tasks = db.list_tasks(day_str)
             day_data = analyzer.analyze_day(day_str)
             summ = day_data.get("summary") or {}
+            sessions = day_data.get("sessions") or []
 
-            focus_sec = int(summ.get("focus_seconds") or 0)
+            tasks = _enrich_tasks_with_liquid(raw_tasks, sessions, day_str, collector.get_status())
+            total_manual_sec = sum(int(t.get("manual_seconds") or 0) for t in tasks)
+            tracked_focus_sec = int(summ.get("focus_seconds") or 0)
+            focus_sec = tracked_focus_sec + total_manual_sec
             target_sec = max(60, int(plan["target_minutes"]) * 60)
             raw_pct = round((focus_sec / target_sec) * 100, 1)
             fill_pct = min(100.0, raw_pct)
 
-            # Group productive sessions so user sees what filled the glass bottle today
+            # Group productive sessions + manual task study so user sees what poured water into the glass bottle
             contrib_map: Dict[str, Dict[str, Any]] = {}
-            for s in day_data.get("sessions") or []:
+            for s in sessions:
                 if s.get("intent") not in ("deep_focus", "learning"):
                     continue
                 label = (s.get("title") or s.get("domain") or s.get("app_name") or "").strip()
@@ -347,6 +623,16 @@ class LucidHandler(BaseHTTPRequestHandler):
                     },
                 )
                 item["seconds"] += int(s.get("duration_seconds") or 0)
+            for t in tasks:
+                ms = int(t.get("manual_seconds") or 0)
+                if ms >= 30:
+                    contrib_map[f"manual_{t['id']}"] = {
+                        "title": f"⏱ {t['title'][:64]} (Manuel / Sayaç)",
+                        "source": "Odak Görevi",
+                        "intent": "deep_focus",
+                        "intent_label": "Görev Sayacı",
+                        "seconds": ms,
+                    }
             contributors = sorted(contrib_map.values(), key=lambda x: -x["seconds"])[:8]
 
             self._send_json(
@@ -358,6 +644,8 @@ class LucidHandler(BaseHTTPRequestHandler):
                     "prev_unfinished_count": db.count_prev_unfinished_tasks(day_str),
                     "bottle": {
                         "focus_seconds": focus_sec,
+                        "tracked_focus_seconds": tracked_focus_sec,
+                        "manual_focus_seconds": total_manual_sec,
                         "deep_focus_seconds": int(summ.get("deep_focus_seconds") or 0),
                         "learning_seconds": int(summ.get("learning_seconds") or 0),
                         "drift_seconds": int(summ.get("drift_seconds") or 0),
@@ -369,10 +657,15 @@ class LucidHandler(BaseHTTPRequestHandler):
                         "raw_pct": raw_pct,
                         "remaining_seconds": max(0, target_sec - focus_sec),
                         "goal_reached": focus_sec >= target_sec,
+                        "any_flowing": any(bool(t.get("is_flowing")) for t in tasks),
                         "contributors": contributors,
                     },
                 }
             )
+            return
+
+        if path == "/api/shield":
+            self._send_json(_get_shield_state(include_tasks=True))
             return
 
         if path == "/api/settings":
@@ -403,8 +696,21 @@ class LucidHandler(BaseHTTPRequestHandler):
         body = self._read_json()
 
         if path == "/api/browser-heartbeat":
+            _ext_bridge_state["last_ping"] = time.time()
+            if body.get("ext_version"):
+                _ext_bridge_state["version"] = str(body.get("ext_version"))
             collector.receive_browser_heartbeat(body)
-            self._send_json({"ok": True})
+            self._send_json({"ok": True, "shield": _get_shield_state(include_tasks=False)})
+            return
+
+        if path == "/api/shield/pass":
+            domain = body.get("domain") or ""
+            minutes = int(body.get("minutes") or 5)
+            if not domain:
+                self._send_json({"error": "domain gerekli"}, 400)
+                return
+            p = db.grant_shield_pass(domain, minutes)
+            self._send_json({"ok": True, "pass": p, "shield": _get_shield_state(include_tasks=False)})
             return
 
         if path == "/api/intent-override":
@@ -497,8 +803,28 @@ class LucidHandler(BaseHTTPRequestHandler):
                 category=body.get("category", "study"),
                 target_minutes=int(body.get("target_minutes") or 0),
                 priority=body.get("priority", "normal"),
+                platforms=body.get("platforms") or [],
             )
             self._send_json({"ok": True, "task": task}, 201)
+            return
+
+        m_timer = re.match(r"^/api/tasks/(\d+)/timer$", path)
+        if m_timer:
+            updated = db.toggle_task_timer(int(m_timer.group(1)))
+            if not updated:
+                self._send_json({"error": "Görev bulunamadı"}, 404)
+                return
+            self._send_json({"ok": True, "task": updated})
+            return
+
+        m_log = re.match(r"^/api/tasks/(\d+)/log$", path)
+        if m_log:
+            delta_sec = int(body.get("delta_seconds") or 0)
+            updated = db.add_task_manual_seconds(int(m_log.group(1)), delta_sec)
+            if not updated:
+                self._send_json({"error": "Görev bulunamadı"}, 404)
+                return
+            self._send_json({"ok": True, "task": updated})
             return
 
         if path == "/api/tasks/carry-over":
@@ -584,6 +910,26 @@ class LucidHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "dot": updated})
             return
 
+        if path == "/api/shield":
+            updates: Dict[str, Any] = {}
+            if "enabled" in body:
+                updates["shield_enabled"] = bool(body["enabled"])
+            if "bedtime_enabled" in body:
+                updates["shield_bedtime_enabled"] = bool(body["bedtime_enabled"])
+            if "bedtime_start" in body and re.match(r"^\d{1,2}:\d{2}$", str(body["bedtime_start"]).strip()):
+                updates["shield_bedtime_start"] = str(body["bedtime_start"]).strip()
+            if "bedtime_end" in body and re.match(r"^\d{1,2}:\d{2}$", str(body["bedtime_end"]).strip()):
+                updates["shield_bedtime_end"] = str(body["bedtime_end"]).strip()
+            if "blocked_domains" in body and isinstance(body["blocked_domains"], list):
+                clean_doms = sorted(
+                    {db._normalize_domain_key(d) for d in body["blocked_domains"] if str(d).strip()}
+                )
+                updates["shield_domains"] = [d for d in clean_doms if d]
+            if updates:
+                db.update_settings(updates)
+            self._send_json({"ok": True, "shield": _get_shield_state(include_tasks=False)})
+            return
+
         if path == "/api/plan":
             day_str = body.get("day") or date.today().isoformat()
             plan = db.save_daily_plan(
@@ -634,6 +980,13 @@ class LucidHandler(BaseHTTPRequestHandler):
         if m_task:
             ok = db.delete_task(int(m_task.group(1)))
             self._send_json({"ok": ok})
+            return
+
+        if path == "/api/shield/pass":
+            body = self._read_json()
+            domain = body.get("domain") or ""
+            ok = db.revoke_shield_pass(domain)
+            self._send_json({"ok": ok, "shield": _get_shield_state(include_tasks=False)})
             return
 
         if path == "/api/links":

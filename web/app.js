@@ -198,6 +198,11 @@
       } else {
         $("#permissionBanner").classList.add("hidden");
       }
+
+      // Keep Focus Bottle & Liquid Task Bars live-flowing while on the Odak & Plan view
+      if (state.currentView === "plan" && state.selectedDay) {
+        loadPlan(state.selectedDay).catch(() => {});
+      }
     } catch {
       $("#collectorText").textContent = "Sunucu Kapalı";
     }
@@ -270,8 +275,72 @@
       ? `· Haftalık toplam: ${fmtDuration(week.week_total_seconds)}`
       : "";
 
-    const PX_PER_HOUR = 64;
+    const PX_PER_HOUR = 68;
     const prevScroll = wrap.querySelector(".gcal-body-scroll")?.scrollTop;
+
+    // Rich opaque Google Calendar–style solid palette (high contrast for pure white bold text!)
+    function makeOpaqueGcalFill(hex) {
+      const clean = String(hex || "#3b82f6").replace("#", "");
+      if (clean.length !== 6) return "#2563eb";
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      // Mix slightly toward rich dark jewel tone so pure white large text always has >= 5.5:1 contrast
+      const dr = Math.round(r * 0.72 + 12);
+      const dg = Math.round(g * 0.72 + 14);
+      const db = Math.round(b * 0.72 + 20);
+      return `rgb(${dr}, ${dg}, ${db})`;
+    }
+
+    // Google Calendar side-by-side sweep-line overlap column assignment
+    function layoutDayBlocks(rawBlocks) {
+      const items = (rawBlocks || []).map((blk, bIdx) => {
+        const topPx = (blk.start_sec / 3600) * PX_PER_HOUR;
+        const rawH = ((blk.end_sec - blk.start_sec) / 3600) * PX_PER_HOUR;
+        const heightPx = Math.max(32, rawH - 2);
+        return { blk, bIdx, topPx, bottomPx: topPx + heightPx, heightPx, col: 0, totalCols: 1 };
+      });
+      items.sort((a, b) => a.topPx - b.topPx || (b.bottomPx - a.bottomPx));
+
+      // Partition into overlapping clusters
+      let cluster = [];
+      let clusterEnd = -1;
+      const flushCluster = () => {
+        if (!cluster.length) return;
+        const colEnds = [];
+        for (const it of cluster) {
+          let assigned = -1;
+          for (let c = 0; c < colEnds.length; c++) {
+            if (colEnds[c] <= it.topPx + 1) {
+              assigned = c;
+              colEnds[c] = it.bottomPx;
+              break;
+            }
+          }
+          if (assigned === -1) {
+            assigned = colEnds.length;
+            colEnds.push(it.bottomPx);
+          }
+          it.col = assigned;
+        }
+        const total = Math.max(1, colEnds.length);
+        for (const it of cluster) it.totalCols = total;
+        cluster = [];
+      };
+
+      for (const it of items) {
+        if (cluster.length === 0 || it.topPx < clusterEnd - 2) {
+          cluster.push(it);
+          clusterEnd = Math.max(clusterEnd, it.bottomPx);
+        } else {
+          flushCluster();
+          cluster = [it];
+          clusterEnd = it.bottomPx;
+        }
+      }
+      flushCluster();
+      return items;
+    }
 
     const headCols = week.days
       .map((d) => {
@@ -301,21 +370,21 @@
     const dayCols = week.days
       .map((d, dIdx) => {
         const isSel = d.day === state.selectedDay;
-        const eventsHtml = (d.blocks || [])
-          .map((blk, bIdx) => {
-            const topPx = (blk.start_sec / 3600) * PX_PER_HOUR;
-            const rawH = ((blk.end_sec - blk.start_sec) / 3600) * PX_PER_HOUR;
-            const heightPx = Math.max(24, rawH - 2);
-            const col = blk.color || "#60a5fa";
-            const bg = hexToRgba(col, 0.24);
-            const showMeta = heightPx >= 36;
-            const showParallel = heightPx >= 52 && blk.parallel_note;
+        const laidOut = layoutDayBlocks(d.blocks || []);
+        const eventsHtml = laidOut
+          .map(({ blk, bIdx, topPx, heightPx, col, totalCols }) => {
+            const accentCol = blk.color || "#3b82f6";
+            const solidBg = makeOpaqueGcalFill(accentCol);
+            const showMeta = heightPx >= 46;
+            const showParallel = heightPx >= 66 && blk.parallel_note;
+            const leftPct = (col / totalCols) * 100;
+            const widthPct = (1 / totalCols) * 100;
             return `
               <div
-                class="gcal-event"
+                class="gcal-event ${totalCols > 1 ? "side-by-side" : ""}"
                 data-didx="${dIdx}"
                 data-bidx="${bIdx}"
-                style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;background:${bg};border-left:3.5px solid ${esc(col)};"
+                style="top:${topPx.toFixed(1)}px;height:${heightPx.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 4px);background:${solidBg};border-left:4.5px solid ${esc(accentCol)};"
                 title="${esc(blk.label)} (${esc(blk.start_hhmm)}–${esc(blk.end_hhmm)} · ${fmtDuration(blk.active_seconds)})"
               >
                 <div class="gcal-event-title">${esc(blk.label)}</div>
@@ -1290,6 +1359,120 @@
     const data = await api(`/api/plan?date=${encodeURIComponent(d)}`);
     state.planData = data;
     renderPlanView(data);
+    loadShield().catch(() => {});
+  }
+
+  async function loadShield() {
+    const sh = await api("/api/shield");
+    state.shieldData = sh;
+    renderShieldCard(sh);
+  }
+
+  function renderShieldCard(sh) {
+    if (!sh) return;
+    const toggle = $("#shieldEnabledToggle");
+    if (toggle) toggle.checked = Boolean(sh.enabled);
+
+    const bedToggle = $("#shieldBedtimeToggle");
+    if (bedToggle) bedToggle.checked = Boolean(sh.bedtime_enabled);
+    const bedSel = $("#shieldBedtimeStartSelect");
+    if (bedSel && sh.bedtime_start) bedSel.value = sh.bedtime_start;
+
+    const pill = $("#shieldLiveStatePill");
+    if (pill) {
+      pill.className = "mini-pill";
+      if (sh.is_bedtime) {
+        pill.textContent = `🌙 Uyku Kalkanı Aktif (${sh.bedtime_start || "22:00"}–${sh.bedtime_end || "06:00"})`;
+        pill.classList.add("shield-bedtime");
+      } else if (!sh.enabled) {
+        pill.textContent = "Kapalı";
+      } else if (sh.goal_reached) {
+        pill.textContent = "🎉 Şişe Doldu · Kilit Açık";
+        pill.classList.add("emerald");
+      } else {
+        pill.textContent = `🔒 Kilitli · ${fmtDuration(sh.remaining_seconds)} kaldı`;
+        pill.classList.add("shield-locked");
+      }
+    }
+
+    const extTxt = $("#shieldExtStatusText");
+    if (extTxt) {
+      if (sh.extension_shield_ready) {
+        extTxt.innerHTML = `<span style="color:#63e686;font-weight:600;">● Chrome Kalkanı v${esc(sh.extension_version)} Bağlı</span> — yasaklı siteler anında engelleniyor.`;
+      } else if (sh.extension_connected) {
+        extTxt.innerHTML = `<span style="color:#ffb340;font-weight:600;">⚠ Chrome Eklentisi Eski Sürüm</span> — <code>chrome://extensions</code> açıp <strong>Lucid Local Bridge</strong> yanındaki ↻ Yenile butonuna bas.`;
+      } else {
+        extTxt.innerHTML = `<span style="color:#ffb340;font-weight:600;">⚠ Chrome Eklentisi Bekleniyor</span> — <code>chrome://extensions</code> → <em>Paketlenmemiş öğe yükle</em> → <code>lucid/chrome-extension</code> klasörünü seç (veya zaten yüklüyse ↻ Yenile).`;
+      }
+    }
+
+    const chipsWrap = $("#shieldDomainChips");
+    if (chipsWrap) {
+      const doms = sh.blocked_domains || [];
+      if (doms.length === 0) {
+        chipsWrap.innerHTML = `<span class="muted small">Engelli site listesi boş — aşağıdan site ekleyebilirsin.</span>`;
+      } else {
+        chipsWrap.innerHTML = doms
+          .map(
+            (d) => `
+          <span class="shield-chip">
+            <span>${esc(d)}</span>
+            <button type="button" class="shield-chip-del" data-dom="${esc(d)}" title="Listeden çıkar">✕</button>
+          </span>`
+          )
+          .join("");
+
+        chipsWrap.querySelectorAll(".shield-chip-del").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const target = btn.dataset.dom;
+            const next = (state.shieldData?.blocked_domains || []).filter((x) => x !== target);
+            try {
+              const res = await api("/api/shield", {
+                method: "PUT",
+                body: JSON.stringify({ blocked_domains: next }),
+              });
+              state.shieldData = res.shield;
+              renderShieldCard(res.shield);
+              showToast(`${target} kalkan listesinden çıkarıldı`);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        });
+      }
+    }
+
+    const passesWrap = $("#shieldActivePassesWrap");
+    const passesList = $("#shieldActivePasses");
+    const passEntries = Object.values(sh.active_passes || {});
+    if (passesWrap && passesList) {
+      passesWrap.classList.toggle("hidden", passEntries.length === 0);
+      passesList.innerHTML = passEntries
+        .map(
+          (p) => `
+        <div class="shield-pass-row">
+          <span>⏱ <strong>${esc(p.domain)}</strong> · ${fmtDuration(p.remaining_seconds)} kaldı</span>
+          <button type="button" class="btn btn-sm btn-ghost shield-revoke-btn" data-dom="${esc(p.domain)}">🔒 Hemen Kilitle</button>
+        </div>`
+        )
+        .join("");
+
+      passesList.querySelectorAll(".shield-revoke-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api("/api/shield/pass", {
+              method: "DELETE",
+              body: JSON.stringify({ domain: btn.dataset.dom }),
+            });
+            state.shieldData = res.shield;
+            renderShieldCard(res.shield);
+            showToast(`${btn.dataset.dom} tekrar kilitlendi 🔒`);
+          } catch (err) {
+            showToast(err.message);
+          }
+        });
+      });
+    }
   }
 
   function renderPlanView(data) {
@@ -1448,7 +1631,7 @@
       rewInput.value = plan.reward_note || "";
     }
 
-    // Carry-over button
+    // Carry-over & Sync Bottle to Tasks buttons
     const carryBtn = $("#carryOverTasksBtn");
     if (carryBtn) {
       const prevCnt = Number(data.prev_unfinished_count || 0);
@@ -1456,47 +1639,114 @@
       carryBtn.textContent = `↩ Dünden Kalanları Taşı (${prevCnt})`;
     }
 
-    // Tasks progress label & list
     const doneCount = tasks.filter((t) => t.completed).length;
     const plannedMins = tasks.reduce((acc, t) => acc + Number(t.target_minutes || 0), 0);
+    const syncBtn = $("#syncBottleToTasksBtn");
+    if (syncBtn) {
+      const showSync = plannedMins >= 30 && plannedMins !== targetMins;
+      syncBtn.classList.toggle("hidden", !showSync);
+      syncBtn.textContent = `⇄ Şişeyi Görevlere Eşitle (${fmtHoursMin(plannedMins)})`;
+      syncBtn.dataset.mins = String(plannedMins);
+    }
+
     const progEl = $("#tasksProgressLabel");
     if (progEl) {
       if (tasks.length === 0) {
-        progEl.textContent = "Bugün bitirmek istediğin 3–5 net görevi ekle";
+        progEl.textContent = "Her görevdeki sıvı, çalıştıkça soldaki odak şişene akar";
       } else {
-        const planPart = plannedMins > 0 ? ` · Toplam plan: ${fmtHoursMin(plannedMins)}` : "";
+        const planPart = plannedMins > 0 ? ` · Görev toplamı: ${fmtHoursMin(plannedMins)}` : "";
         progEl.textContent = `${doneCount} / ${tasks.length} tamamlandı${planPart}`;
       }
     }
+
+    // Highlight bottle card subtly while any task is actively pouring into it!
+    $(".bottle-card")?.classList.toggle("pouring-active", Boolean(b.any_flowing));
+
+    const PLAT_LABELS = {
+      gemini: "✦ Gemini",
+      youtube: "▶ YouTube",
+      google: "🔍 Google",
+      uni: "📐 Sowiso / Uni",
+      coding: "💻 Kod / Terminal",
+      ai_other: "🤖 ChatGPT / Claude",
+      reading: "📖 Okuma / PDF",
+    };
 
     const listEl = $("#planTasksList");
     if (listEl) {
       if (tasks.length === 0) {
         listEl.innerHTML = `
           <div class="tasks-empty">
-            Henüz görev eklenmedi. Yukarıdan bugünkü ders, kodlama veya proje görevlerini ekleyip şişeni doldurmaya başla!
+            Henüz görev eklenmedi. Yukarıdan görevini, süresini ve çalışacağın platformları (ör. Gemini + YouTube) seç — her görevin sıvı tankı sen çalıştıkça soldaki odak şişene akacak!
           </div>`;
       } else {
+        const maxTaskMin = Math.max(60, ...tasks.map((t) => Number(t.target_minutes || 60)));
         listEl.innerHTML = tasks
           .map((t) => {
             const cat = TASK_CAT_LABELS[t.category] || TASK_CAT_LABELS.study;
             const isHigh = t.priority === "high";
+            const targetMin = Number(t.target_minutes || 60);
+            const spentSec = Number(t.spent_seconds || 0);
+            const remSec = Number(t.remaining_seconds || 0);
+            const remPct = Math.max(0, Math.min(100, Number(t.remaining_pct ?? 100)));
+            const isEmpty = Boolean(t.completed) || remPct <= 0.5;
+            const isFlowing = Boolean(t.is_flowing) && !isEmpty;
+            const isRunning = Boolean(t.is_running);
+
+            // Tank outer width scales proportionally to task duration (52% .. 100%)
+            const tankScalePct = Math.max(52, Math.min(100, Math.round((targetMin / maxTaskMin) * 100)));
+
+            const platsHtml = (t.platforms || [])
+              .map((p) => `<span class="task-plat-badge">${esc(PLAT_LABELS[p] || p)}</span>`)
+              .join("");
+            const sourcesTxt = (t.matched_sources || []).length
+              ? `Algılanan: ${t.matched_sources.join(" · ")}`
+              : "";
+
+            const progressText = isEmpty
+              ? `✓ Tamamı şişeye aktı (${fmtDuration(spentSec || targetMin * 60)})`
+              : `${fmtDuration(spentSec)} / ${fmtHoursMin(targetMin)} · ${fmtDuration(remSec)} kaldı`;
+
             return `
-              <div class="task-row ${t.completed ? "done" : ""} ${isHigh ? "high-prio" : ""}" data-tid="${t.id}">
-                <button class="task-check-btn ${t.completed ? "checked" : ""}" title="${t.completed ? "Tamamlanmadı yap" : "Tamamlandı işaretle"}">
-                  ${t.completed ? "✓" : ""}
-                </button>
-                <div class="task-main">
-                  <div class="task-title">${esc(t.title)}</div>
-                  <div class="task-meta">
-                    <span class="task-cat-pill" style="color:${cat.color};border-color:${hexToRgba(cat.color, 0.32)};background:${hexToRgba(cat.color, 0.1)};">
-                      ${cat.icon} ${esc(cat.label)}
-                    </span>
-                    ${t.target_minutes > 0 ? `<span class="task-dur-pill">⏱ ${fmtHoursMin(t.target_minutes)}</span>` : ""}
+              <div class="task-row task-liquid-card ${t.completed ? "done" : ""} ${isHigh ? "high-prio" : ""} ${isFlowing ? "flowing" : ""}" data-tid="${t.id}">
+                <div class="task-card-top">
+                  <button class="task-check-btn ${t.completed ? "checked" : ""}" title="${t.completed ? "Tamamlanmadı yap" : "Tamamlandı işaretle"}">
+                    ${t.completed ? "✓" : ""}
+                  </button>
+                  <div class="task-main">
+                    <div class="task-title-line">
+                      <span class="task-title">${esc(t.title)}</span>
+                      ${isFlowing ? `<span class="flowing-pill">💧 Şişeye akıyor</span>` : ""}
+                    </div>
+                    <div class="task-meta">
+                      <span class="task-cat-pill" style="color:${cat.color};border-color:${hexToRgba(cat.color, 0.32)};background:${hexToRgba(cat.color, 0.1)};">
+                        ${cat.icon} ${esc(cat.label)}
+                      </span>
+                      <span class="task-dur-pill">⏱ Hedef: ${fmtHoursMin(targetMin)}</span>
+                      ${platsHtml}
+                    </div>
+                  </div>
+                  <div class="task-controls">
+                    <button class="btn btn-sm ${isRunning ? "btn-primary" : "btn-ghost"} task-timer-btn" title="${isRunning ? "Sayacı durdur" : "Manuel çalışma sayacını başlat"}">
+                      ${isRunning ? "⏸ Durdur" : "▶ Başlat"}
+                    </button>
+                    <button class="btn btn-sm btn-ghost task-plus15-btn" title="Bu görev için manuel +15 dk şişeye aktar">+15 dk</button>
+                    <button class="task-icon-btn task-prio-btn ${isHigh ? "active" : ""}" title="Öncelikli yap / kaldır">★</button>
+                    <button class="task-icon-btn task-del-btn" title="Görevi sil">✕</button>
                   </div>
                 </div>
-                <button class="task-icon-btn task-prio-btn ${isHigh ? "active" : ""}" title="Öncelikli yap / kaldır">★</button>
-                <button class="task-icon-btn task-del-btn" title="Görevi sil">✕</button>
+
+                <!-- Liquid Tank Bar (starts 100% full, drains LEFT toward the Focus Bottle!) -->
+                <div class="task-liquid-wrap">
+                  <div class="task-liquid-tank" style="width:${tankScalePct}%;">
+                    <div class="task-liquid-fill ${isFlowing ? "animating" : ""} ${isEmpty ? "empty" : ""}" style="width:${remPct.toFixed(1)}%;"></div>
+                    <div class="task-liquid-label">
+                      <span>${esc(progressText)}</span>
+                      <span>${isEmpty ? "Boşaldı" : `%${Math.round(remPct)} sıvı kaldı`}</span>
+                    </div>
+                  </div>
+                  ${sourcesTxt ? `<div class="task-sources-hint">${esc(sourcesTxt)}</div>` : ""}
+                </div>
               </div>`;
           })
           .join("");
@@ -1513,6 +1763,29 @@
                 body: JSON.stringify({ completed: !task.completed }),
               });
               await loadPlan(state.selectedDay);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+
+          row.querySelector(".task-timer-btn")?.addEventListener("click", async () => {
+            try {
+              await api(`/api/tasks/${tid}/timer`, { method: "POST" });
+              await loadPlan(state.selectedDay);
+              showToast(task.is_running ? "Sayaç durduruldu — süre şişene eklendi" : "Odak sayacı başladı — sıvı şişene akıyor 💧");
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+
+          row.querySelector(".task-plus15-btn")?.addEventListener("click", async () => {
+            try {
+              await api(`/api/tasks/${tid}/log`, {
+                method: "POST",
+                body: JSON.stringify({ delta_seconds: 900 }),
+              });
+              await loadPlan(state.selectedDay);
+              showToast("+15 dk şişene aktarıldı 💧");
             } catch (err) {
               showToast(err.message);
             }
@@ -1541,7 +1814,114 @@
         });
       }
     }
+
+    requestAnimationFrame(drawTaskToBottlePipes);
   }
+
+  // Draws real translucent curved SVG glass pipes from each Task Liquid Tube into the lowered Focus Bottle neck!
+  function drawTaskToBottlePipes() {
+    const svg = $("#planPipesSvg");
+    const ws = $("#planWorkspace");
+    const bottleSvg = $("#focusBottleSvg");
+    if (!svg || !ws || !bottleSvg || state.currentView !== "plan") return;
+
+    const wsRect = ws.getBoundingClientRect();
+    if (wsRect.width < 920 || wsRect.height < 100) {
+      svg.innerHTML = "";
+      return;
+    }
+
+    const bottleRect = bottleSvg.getBoundingClientRect();
+    const tanks = Array.from(ws.querySelectorAll(".task-liquid-card"));
+    if (tanks.length === 0) {
+      svg.innerHTML = "";
+      return;
+    }
+
+    svg.setAttribute("viewBox", `0 0 ${wsRect.width} ${wsRect.height}`);
+    svg.setAttribute("width", String(wsRect.width));
+    svg.setAttribute("height", String(wsRect.height));
+
+    // Exact center of Focus Bottle glass mouth (in viewBox 260x370, neck center is x=120, y=30)
+    const endX = bottleRect.left - wsRect.left + bottleRect.width * (120 / 260);
+    const endY = bottleRect.top - wsRect.top + bottleRect.height * (32 / 370);
+    const bottleCardRect = ws.querySelector(".bottle-card")?.getBoundingClientRect();
+    const gapX = bottleCardRect
+      ? bottleCardRect.right - wsRect.left + 14
+      : endX + 180;
+
+    const defs = `
+      <defs>
+        <linearGradient id="pipeLiquidGrad" x1="1" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#7dd3fc" />
+          <stop offset="55%" stop-color="#38bdf8" />
+          <stop offset="100%" stop-color="#0a84ff" />
+        </linearGradient>
+        <filter id="pipeGlow" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="2.5" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>`;
+
+    const paths = [];
+    let anyFlowing = false;
+
+    tanks.forEach((card, idx) => {
+      const tank = card.querySelector(".task-liquid-tank");
+      if (!tank) return;
+      const tRect = tank.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const startX = cardRect.left - wsRect.left;
+      const startY = tRect.top - wsRect.top + tRect.height / 2;
+      const isFlowing = card.classList.contains("flowing");
+      const isDone = card.classList.contains("done");
+      if (isFlowing) anyFlowing = true;
+
+      // Smooth S-curve glass conduit routed cleanly through the gap above & into the bottle mouth!
+      const laneOffset = (idx % 4) * 5 - 7;
+      const midX = gapX + laneOffset;
+      const archY = Math.min(startY, endY - 42) - Math.min(28, idx * 4);
+      const d =
+        `M ${startX.toFixed(1)},${startY.toFixed(1)} ` +
+        `C ${(startX - 24).toFixed(1)},${startY.toFixed(1)} ${midX.toFixed(1)},${startY.toFixed(1)} ${midX.toFixed(1)},${archY.toFixed(1)} ` +
+        `C ${midX.toFixed(1)},${(endY - 58).toFixed(1)} ${endX.toFixed(1)},${(endY - 58).toFixed(1)} ${endX.toFixed(1)},${endY.toFixed(1)}`;
+
+      // Outer frosted glass pipe wall + inner reflection highlight
+      paths.push(`
+        <path d="${d}" fill="none" stroke="rgba(255,255,255,${isFlowing ? "0.22" : "0.10"})" stroke-width="${isFlowing ? "7" : "5"}" stroke-linecap="round" />
+        <path d="${d}" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1.2" stroke-linecap="round" />
+        <circle cx="${startX.toFixed(1)}" cy="${startY.toFixed(1)}" r="3.5" fill="${isFlowing ? "#7dd3fc" : "rgba(255,255,255,0.28)"}" />
+      `);
+
+      if (isFlowing) {
+        // Live animated flowing liquid stream inside the glass pipe!
+        paths.push(`
+          <path d="${d}" fill="none" stroke="rgba(56, 189, 248, 0.35)" stroke-width="4.2" stroke-linecap="round" />
+          <path class="pipe-flow-stream" d="${d}" fill="none" stroke="url(#pipeLiquidGrad)" stroke-width="3.6" stroke-linecap="round" stroke-dasharray="14 10" filter="url(#pipeGlow)" />
+        `);
+      } else if (!isDone) {
+        paths.push(`
+          <path d="${d}" fill="none" stroke="rgba(56, 189, 248, 0.12)" stroke-width="2.2" stroke-linecap="round" />
+        `);
+      }
+    });
+
+    // Glass manifold collar at the Focus Bottle mouth (+ glowing splash when pouring!)
+    paths.push(`
+      <circle cx="${endX.toFixed(1)}" cy="${endY.toFixed(1)}" r="${anyFlowing ? "7" : "4.5"}"
+              fill="${anyFlowing ? "rgba(56, 189, 248, 0.85)" : "rgba(255, 255, 255, 0.22)"}"
+              ${anyFlowing ? 'filter="url(#pipeGlow)"' : ""} />
+    `);
+
+    svg.innerHTML = defs + paths.join("");
+  }
+
+  window.addEventListener("resize", () => {
+    if (state.currentView === "plan") requestAnimationFrame(drawTaskToBottlePipes);
+  });
 
   // ---------- Jump From Any Dot Consumption Log Straight Into Timeline ----------
   function _hhmmToSec(str) {
@@ -1622,13 +2002,26 @@
     showToast(`${formatDayTr(dayStr)}${startHhmm ? ` · ${startHhmm}` : ""} tüketim loguna gidildi`);
   }
 
-  // ---------- Obsidian-Grade Interactive Force-Directed Dot Graph ----------
+  // ---------- Obsidian-Grade Clustered Force-Directed Dot Graph ----------
   const graphEngine = (() => {
     let canvas, ctx, wrapEl;
     let width = 800, height = 560;
     let nodes = [];
     let links = [];
+    let clusterMeta = new Map(); // cluster_id -> { label, color, ax, ay, count }
     let rafId = null;
+
+    const DEFAULT_PHYSICS = {
+      clusterSep: 1.6,
+      repelForce: 1.4,
+      linkForce: 1.0,
+      linkDist: 135,
+      centerForce: 0.3,
+      aiOnlyLinks: false,
+      showClusterTitles: true,
+      showAllLabels: false,
+    };
+    let phys = { ...DEFAULT_PHYSICS };
 
     // Camera transform (smooth interpolation targets)
     let camX = 0, camY = 0, zoom = 1;
@@ -1678,6 +2071,39 @@
       };
     }
 
+    function recomputeClusterAnchors() {
+      const counts = new Map();
+      const info = new Map();
+      for (const n of nodes) {
+        const cid = n.cluster_id || "general";
+        counts.set(cid, (counts.get(cid) || 0) + 1);
+        if (!info.has(cid)) {
+          info.set(cid, {
+            label: n.cluster_label || "Genel",
+            color: n.cluster_color || "#94a3b8",
+          });
+        }
+      }
+      const cids = Array.from(counts.keys()).sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
+      const K = Math.max(1, cids.length);
+      // Spacious ring radius scaled cleanly by node count & user's Cluster Separation slider!
+      const baseRing = (280 + Math.sqrt(Math.max(10, nodes.length)) * 34) * phys.clusterSep;
+
+      clusterMeta = new Map();
+      cids.forEach((cid, idx) => {
+        // Place clusters in distinct corners / sectors (top-left, top-right, bottom-right, bottom-left, etc.)
+        const angle = (idx / K) * Math.PI * 2 - Math.PI * 0.75;
+        const ax = K === 1 ? 0 : Math.cos(angle) * baseRing;
+        const ay = K === 1 ? 0 : Math.sin(angle) * baseRing * 0.82;
+        clusterMeta.set(cid, {
+          ...info.get(cid),
+          ax,
+          ay,
+          count: counts.get(cid) || 0,
+        });
+      });
+    }
+
     function setData(rawNodes, rawLinks) {
       const oldPos = new Map(nodes.map((n) => [n.id, { x: n.x, y: n.y, vx: n.vx, vy: n.vy }]));
       const degree = new Map();
@@ -1689,20 +2115,29 @@
       const hadPrev = oldPos.size > 0;
       const goldenAngle = 2.399963229728653;
 
-      nodes = rawNodes.map((n, i) => {
+      // Preliminary node list to compute semantic island anchors first
+      nodes = rawNodes.map((n) => ({ ...n }));
+      recomputeClusterAnchors();
+
+      const perClusterIdx = new Map();
+      nodes = rawNodes.map((n) => {
+        const cid = n.cluster_id || "general";
+        const cm = clusterMeta.get(cid) || { ax: 0, ay: 0 };
+        const ci = perClusterIdx.get(cid) || 0;
+        perClusterIdx.set(cid, ci + 1);
+
         const prev = oldPos.get(n.id);
-        // Phyllotaxis spiral initial layout avoids clumping/explosions
-        const r = 42 * Math.sqrt(i + 1);
-        const angle = i * goldenAngle;
+        const r = 30 * Math.sqrt(ci + 1);
+        const angle = ci * goldenAngle;
         const deg = degree.get(n.id) || 0;
         const totalMin = Math.max(0, (n.total_seconds || n.duration_seconds || 0) / 60);
-        const radius = Math.min(20, 6.5 + Math.min(6.5, deg * 1.15) + Math.min(7, Math.sqrt(totalMin) * 0.55));
+        const radius = Math.min(18, 5.8 + Math.min(5.5, deg * 0.95) + Math.min(6.5, Math.sqrt(totalMin) * 0.5));
         return {
           ...n,
-          x: prev ? prev.x : Math.cos(angle) * r,
-          y: prev ? prev.y : Math.sin(angle) * r,
-          vx: prev ? prev.vx * 0.3 : 0,
-          vy: prev ? prev.vy * 0.3 : 0,
+          x: prev ? prev.x : cm.ax + Math.cos(angle) * r,
+          y: prev ? prev.y : cm.ay + Math.sin(angle) * r,
+          vx: prev ? prev.vx * 0.25 : 0,
+          vy: prev ? prev.vy * 0.25 : 0,
           degree: deg,
           radius,
         };
@@ -1713,15 +2148,31 @@
         .filter((l) => nodeMap.has(l.source) && nodeMap.has(l.target))
         .map((l) => ({ ...l, sNode: nodeMap.get(l.source), tNode: nodeMap.get(l.target) }));
 
-      alpha = hadPrev ? 0.55 : 1.0;
+      alpha = hadPrev ? 0.5 : 1.0;
 
-      // Pre-warm physics synchronously on initial load so the graph opens already settled & framed!
+      // Pre-warm physics synchronously on first open so separated topic islands are immediately crisp!
       if (!hadPrev && nodes.length > 0) {
-        for (let step = 0; step < 90; step++) {
+        for (let step = 0; step < 110; step++) {
           tick(true);
         }
-        alpha = 0.25;
+        alpha = 0.22;
       }
+    }
+
+    function setPhysics(patch) {
+      const sepChanged = patch.clusterSep !== undefined && patch.clusterSep !== phys.clusterSep;
+      phys = { ...phys, ...patch };
+      if (sepChanged) {
+        recomputeClusterAnchors();
+      }
+      alpha = Math.max(alpha, 0.72);
+    }
+
+    function resetPhysics() {
+      phys = { ...DEFAULT_PHYSICS };
+      recomputeClusterAnchors();
+      alpha = 0.85;
+      return { ...phys };
     }
 
     function fitToView() {
@@ -1732,16 +2183,16 @@
       }
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       for (const n of nodes) {
-        minX = Math.min(minX, n.x - 60);
-        maxX = Math.max(maxX, n.x + 60);
-        minY = Math.min(minY, n.y - 40);
-        maxY = Math.max(maxY, n.y + 50);
+        minX = Math.min(minX, n.x - 85);
+        maxX = Math.max(maxX, n.x + 85);
+        minY = Math.min(minY, n.y - 70);
+        maxY = Math.max(maxY, n.y + 65);
       }
-      const spanX = Math.max(180, maxX - minX);
-      const spanY = Math.max(180, maxY - minY);
+      const spanX = Math.max(220, maxX - minX);
+      const spanY = Math.max(220, maxY - minY);
       const cx = (minX + maxX) / 2;
       const cy = (minY + maxY) / 2;
-      const nextZoom = Math.max(0.42, Math.min(1.35, Math.min((width - 80) / spanX, (height - 80) / spanY)));
+      const nextZoom = Math.max(0.24, Math.min(1.25, Math.min((width - 70) / spanX, (height - 70) / spanY)));
       zoom = nextZoom;
       camX = -cx * nextZoom;
       camY = -cy * nextZoom;
@@ -1765,7 +2216,7 @@
       if (state.graphSearch) {
         const q = state.graphSearch.toLowerCase();
         const logsHay = (n.logs || []).map((lg) => `${lg.title} ${lg.source}`).join(" ");
-        const hay = `${n.title} ${n.recall_note || ""} ${n.summary || ""} ${logsHay} ${(n.tags || []).join(" ")}`.toLowerCase();
+        const hay = `${n.title} ${n.cluster_label || ""} ${n.recall_note || ""} ${n.summary || ""} ${logsHay} ${(n.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1776,28 +2227,36 @@
       if (N === 0) return;
       if (!prewarm && alpha < 0.004 && !draggingNode) return;
 
-      const strength = Math.max(0.12, alpha);
+      const strength = Math.max(0.1, alpha);
+      const repelScale = phys.repelForce;
+      const linkScale = phys.linkForce;
+      const baseDist = phys.linkDist;
+      const centerPull = 0.0045 * phys.centerForce;
+      const clusterPull = 0.018 * Math.min(2.2, Math.max(0, phys.clusterSep));
 
-      // Clamped repulsion (never explodes off-screen!)
+      // 1. Repulsion (stronger between different clusters so islands stay cleanly separated!)
       for (let i = 0; i < N; i++) {
         for (let j = i + 1; j < N; j++) {
           const a = nodes[i];
           const b = nodes[j];
           let dx = b.x - a.x;
           let dy = b.y - a.y;
-          let dist = Math.sqrt(dx * dx + dy * dy);
+          let dist2 = dx * dx + dy * dy;
+          if (dist2 > 520000) continue; // spatial cutoff keeps 150+ nodes 60fps smooth!
+          let dist = Math.sqrt(dist2);
           if (dist < 1) {
             dx = (i % 2 === 0 ? 1 : -1) * 0.5;
             dy = (j % 2 === 0 ? 1 : -1) * 0.5;
             dist = 1;
           }
-          const effDist = Math.max(32, dist);
-          const minSep = a.radius + b.radius + 54;
-          let force = (3600 / (effDist * effDist)) * strength;
+          const sameCluster = a.cluster_id === b.cluster_id;
+          const effDist = Math.max(28, dist);
+          const minSep = a.radius + b.radius + (sameCluster ? 42 : 95);
+          let force = ((sameCluster ? 2800 : 4800) * repelScale / (effDist * effDist)) * strength;
           if (dist < minSep) {
-            force += (minSep - dist) * 0.08 * strength;
+            force += (minSep - dist) * 0.075 * repelScale * strength;
           }
-          force = Math.min(8, force);
+          force = Math.min(8.5, force);
           const fx = (dx / dist) * force;
           const fy = (dy / dist) * force;
           if (draggingNode !== a) { a.vx -= fx; a.vy -= fy; }
@@ -1805,30 +2264,42 @@
         }
       }
 
-      // Spring attraction on links (stronger for AI semantic links)
+      // 2. Spring attraction on links (gentle cross-cluster links so they bridge islands without collapsing them!)
       for (const l of links) {
+        if (phys.aiOnlyLinks && l.type === "tag") continue;
         const a = l.sNode;
         const b = l.tNode;
+        const sameCluster = a.cluster_id === b.cluster_id;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const targetDist = l.type === "ai" ? 118 : l.type === "manual" ? 125 : 158;
-        const k = l.type === "ai" ? 0.022 : 0.012;
-        const force = Math.max(-6, Math.min(6, (dist - targetDist) * k * strength));
+        const targetDist = sameCluster
+          ? (l.type === "ai" ? baseDist * 0.78 : baseDist)
+          : baseDist * 2.2;
+        const kBase = l.type === "ai" ? 0.018 : 0.008;
+        const k = (sameCluster ? kBase : kBase * 0.22) * linkScale;
+        const force = Math.max(-5.5, Math.min(5.5, (dist - targetDist) * k * strength));
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
         if (draggingNode !== a) { a.vx += fx; a.vy += fy; }
         if (draggingNode !== b) { b.vx -= fx; b.vy -= fy; }
       }
 
-      // Gentle center gravity + velocity clamping + cooling
-      const maxV = 10;
+      // 3. Semantic Island Anchor Gravity + Center Pull + Damping
+      const maxV = 11;
       for (const n of nodes) {
         if (draggingNode === n) continue;
-        n.vx += -n.x * 0.0055 * strength;
-        n.vy += -n.y * 0.0055 * strength;
-        n.vx *= 0.82;
-        n.vy *= 0.82;
+        const cm = clusterMeta.get(n.cluster_id || "general");
+        if (cm && clusterPull > 0) {
+          n.vx += (cm.ax - n.x) * clusterPull * strength;
+          n.vy += (cm.ay - n.y) * clusterPull * strength;
+        }
+        if (centerPull > 0) {
+          n.vx += -n.x * centerPull * strength;
+          n.vy += -n.y * centerPull * strength;
+        }
+        n.vx *= 0.80;
+        n.vy *= 0.80;
         const speed = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
         if (speed > maxV) {
           n.vx = (n.vx / speed) * maxV;
@@ -1839,7 +2310,7 @@
       }
 
       if (!draggingNode) {
-        alpha *= prewarm ? 0.985 : 0.988;
+        alpha *= prewarm ? 0.985 : 0.986;
       }
     }
 
@@ -1894,53 +2365,101 @@
       if (focusId) {
         connectedSet.add(focusId);
         links.forEach((l) => {
+          if (phys.aiOnlyLinks && l.type === "tag") return;
           if (l.source === focusId) connectedSet.add(l.target);
           if (l.target === focusId) connectedSet.add(l.source);
         });
       }
 
-      // 1. Draw links (Obsidian aesthetic: Apple Blue for AI semantic links, Purple manual, subtle Silver tags)
+      // 0. Subtle translucent Cluster Island Halos & Region Titles (makes 150+ dots instantly readable!)
+      if (phys.showClusterTitles && phys.clusterSep >= 0.35) {
+        const boundsByCluster = new Map();
+        for (const n of nodes) {
+          if (!nodeMatchesFilter(n)) continue;
+          const cid = n.cluster_id || "general";
+          const b = boundsByCluster.get(cid) || {
+            sumX: 0, sumY: 0, minY: Infinity, count: 0, maxR: 0,
+            label: n.cluster_label || "Genel",
+            color: n.cluster_color || "#94a3b8",
+          };
+          b.sumX += n.x;
+          b.sumY += n.y;
+          b.minY = Math.min(b.minY, n.y);
+          b.count += 1;
+          boundsByCluster.set(cid, b);
+        }
+        for (const b of boundsByCluster.values()) {
+          if (b.count < 2) continue;
+          const cx = b.sumX / b.count;
+          const cy = b.sumY / b.count;
+          // Soft ambient nebula aura per island
+          const auraR = 90 + Math.sqrt(b.count) * 44;
+          const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, auraR);
+          grad.addColorStop(0, hexToRgba(b.color, focusId ? 0.03 : 0.085));
+          grad.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Crisp floating island header above cluster
+          const titleSize = Math.max(12, Math.min(26, 15 / Math.max(0.45, zoom)));
+          ctx.font = `700 ${titleSize.toFixed(1)}px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif`;
+          ctx.textAlign = "center";
+          ctx.fillStyle = hexToRgba(b.color, focusId ? 0.35 : 0.92);
+          ctx.fillText(`${b.label.toUpperCase()} (${b.count})`, cx, b.minY - 26);
+        }
+      }
+
+      // 1. Draw links
       for (const l of links) {
+        if (phys.aiOnlyLinks && l.type === "tag") continue;
         const a = l.sNode;
         const b = l.tNode;
         const bothMatch = nodeMatchesFilter(a) && nodeMatchesFilter(b);
         const isHighlighted = focusId && (l.source === focusId || l.target === focusId);
+        const sameCluster = a.cluster_id === b.cluster_id;
 
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         if (l.type === "ai") {
           if (isHighlighted) {
-            ctx.strokeStyle = "rgba(10, 132, 255, 0.95)";
-            ctx.lineWidth = 2.2 / Math.max(0.7, zoom);
+            ctx.strokeStyle = "rgba(10, 132, 255, 0.96)";
+            ctx.lineWidth = 2.2 / Math.max(0.6, zoom);
           } else if (focusId) {
-            ctx.strokeStyle = "rgba(10, 132, 255, 0.08)";
-            ctx.lineWidth = 1;
+            ctx.strokeStyle = "rgba(10, 132, 255, 0.05)";
+            ctx.lineWidth = 0.8;
           } else {
-            ctx.strokeStyle = bothMatch ? "rgba(10, 132, 255, 0.45)" : "rgba(10, 132, 255, 0.06)";
-            ctx.lineWidth = 1.45;
+            ctx.strokeStyle = bothMatch
+              ? (sameCluster ? "rgba(10, 132, 255, 0.44)" : "rgba(10, 132, 255, 0.14)")
+              : "rgba(10, 132, 255, 0.04)";
+            ctx.lineWidth = sameCluster ? 1.35 : 0.9;
           }
         } else if (l.type === "manual") {
           if (isHighlighted) {
             ctx.strokeStyle = "rgba(191, 90, 242, 0.92)";
-            ctx.lineWidth = 2.0 / Math.max(0.7, zoom);
+            ctx.lineWidth = 2.0 / Math.max(0.6, zoom);
           } else {
-            ctx.strokeStyle = bothMatch && !focusId ? "rgba(191, 90, 242, 0.35)" : "rgba(191, 90, 242, 0.06)";
-            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = bothMatch && !focusId ? "rgba(191, 90, 242, 0.32)" : "rgba(191, 90, 242, 0.05)";
+            ctx.lineWidth = 1.1;
           }
         } else {
           if (isHighlighted) {
             ctx.strokeStyle = "rgba(161, 161, 170, 0.65)";
-            ctx.lineWidth = 1.3;
+            ctx.lineWidth = 1.2;
           } else {
-            ctx.strokeStyle = bothMatch && !focusId ? "rgba(161, 161, 170, 0.16)" : "rgba(161, 161, 170, 0.04)";
-            ctx.lineWidth = 0.9;
+            ctx.strokeStyle = bothMatch && !focusId
+              ? (sameCluster ? "rgba(161, 161, 170, 0.16)" : "rgba(161, 161, 170, 0.05)")
+              : "rgba(161, 161, 170, 0.03)";
+            ctx.lineWidth = 0.8;
           }
         }
         ctx.stroke();
       }
 
-      // 2. Draw nodes
+      // 2. Draw nodes (colored by Semantic Island so every domain pops clearly!)
+      const denseMode = nodes.length > 45;
       for (const n of nodes) {
         const matches = nodeMatchesFilter(n);
         const isSelected = n.id === state.selectedDotId;
@@ -1948,14 +2467,13 @@
         const isNeighbor = focusId && connectedSet.has(n.id);
         const isDimmed = !matches || (focusId && !isNeighbor);
 
-        const baseColor = TYPE_COLORS[n.source_type] || "#0a84ff";
-        ctx.globalAlpha = isDimmed ? 0.16 : 1;
+        const baseColor = n.cluster_color || TYPE_COLORS[n.source_type] || "#0a84ff";
+        ctx.globalAlpha = isDimmed ? 0.12 : 1;
 
-        // Soft outer obsidian glow
-        if (isSelected || isHovered || (n.degree >= 3 && !isDimmed)) {
+        if (isSelected || isHovered || (n.degree >= 4 && !isDimmed)) {
           ctx.beginPath();
           ctx.arc(n.x, n.y, n.radius + (isSelected || isHovered ? 9 : 4), 0, Math.PI * 2);
-          ctx.fillStyle = isSelected || isHovered ? "rgba(10, 132, 255, 0.28)" : hexToRgba(baseColor, 0.14);
+          ctx.fillStyle = hexToRgba(baseColor, isSelected || isHovered ? 0.34 : 0.16);
           ctx.fill();
         }
 
@@ -1970,26 +2488,32 @@
           ctx.stroke();
         }
 
-        // Crisp readable labels (Obsidian-style: always visible on hover/select/neighbor or zoomed-in)
-        const showLabel = isSelected || isHovered || isNeighbor || zoom >= 0.62 || n.radius >= 11;
+        // Anti-clutter Obsidian label reveal: overview shows hubs + hovered/neighbors; zooming in reveals all!
+        const showLabel =
+          isSelected ||
+          isHovered ||
+          isNeighbor ||
+          phys.showAllLabels ||
+          (denseMode ? zoom >= 0.88 || (zoom >= 0.55 && n.radius >= 12.5) : zoom >= 0.58 || n.radius >= 10);
+
         if (showLabel && !isDimmed) {
           const shortLabel = n.title.length > 32 ? n.title.slice(0, 30) + "…" : n.title;
-          const fontSize = isSelected || isHovered ? 12.5 : 11;
+          const fontSize = isSelected || isHovered ? 13 : 11;
           ctx.font = `${isSelected || isHovered ? "600" : "500"} ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
           ctx.textAlign = "center";
           const ly = n.y + n.radius + 15;
 
           if (isSelected || isHovered) {
             const tw = ctx.measureText(shortLabel).width;
-            ctx.fillStyle = "rgba(18, 20, 26, 0.88)";
-            drawRoundedRect(n.x - tw / 2 - 7, ly - fontSize, tw + 14, fontSize + 7, 6);
+            ctx.fillStyle = "rgba(14, 16, 22, 0.92)";
+            drawRoundedRect(n.x - tw / 2 - 8, ly - fontSize, tw + 16, fontSize + 8, 7);
             ctx.fill();
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
-            ctx.lineWidth = 0.8;
+            ctx.strokeStyle = hexToRgba(baseColor, 0.65);
+            ctx.lineWidth = 1;
             ctx.stroke();
             ctx.fillStyle = "#ffffff";
           } else {
-            ctx.fillStyle = isNeighbor ? "#f2f2f7" : "rgba(229, 229, 234, 0.82)";
+            ctx.fillStyle = isNeighbor ? "#f5f5f7" : "rgba(229, 229, 234, 0.86)";
           }
           ctx.fillText(shortLabel, n.x, ly);
         }
@@ -2020,7 +2544,7 @@
         const n = nodes[i];
         const dx = w.x - n.x;
         const dy = w.y - n.y;
-        const hitR = n.radius + 8 / Math.max(0.6, zoom);
+        const hitR = n.radius + 8 / Math.max(0.45, zoom);
         if (dx * dx + dy * dy <= hitR * hitR) {
           return n;
         }
@@ -2091,13 +2615,12 @@
       const pos = getCanvasCoords(e);
       const before = screenToWorld(pos.x, pos.y);
       const factor = e.deltaY > 0 ? 0.9 : 1.11;
-      zoom = Math.max(0.28, Math.min(2.8, zoom * factor));
-      // Cursor-anchored smooth zoom!
+      zoom = Math.max(0.18, Math.min(2.8, zoom * factor));
       camX = pos.x - width / 2 - before.x * zoom;
       camY = pos.y - height / 2 - before.y * zoom;
     }
 
-    return { init, resize, setData, start, fitToView, focusNode };
+    return { init, resize, setData, start, fitToView, focusNode, setPhysics, resetPhysics };
   })();
 
   async function loadGraph(shouldFit = false) {
@@ -2759,6 +3282,54 @@
       renderGraphInspector();
     });
     $("#resetGraphBtn")?.addEventListener("click", () => graphEngine.fitToView());
+    $("#toggleGraphPhysicsBtn")?.addEventListener("click", () => {
+      $("#graphPhysicsPanel")?.classList.toggle("hidden");
+    });
+    $("#closeGraphPhysicsBtn")?.addEventListener("click", () => {
+      $("#graphPhysicsPanel")?.classList.add("hidden");
+    });
+
+    const wirePhysicsSlider = (sliderId, valId, key) => {
+      const el = $(sliderId);
+      const valEl = $(valId);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        const v = Number(el.value);
+        if (valEl) valEl.textContent = String(v);
+        graphEngine.setPhysics({ [key]: v });
+      });
+    };
+    wirePhysicsSlider("#gpClusterSep", "#gpClusterVal", "clusterSep");
+    wirePhysicsSlider("#gpRepelForce", "#gpRepelVal", "repelForce");
+    wirePhysicsSlider("#gpLinkForce", "#gpLinkForceVal", "linkForce");
+    wirePhysicsSlider("#gpLinkDist", "#gpLinkDistVal", "linkDist");
+    wirePhysicsSlider("#gpCenterForce", "#gpCenterVal", "centerForce");
+
+    $("#gpAiOnlyLinks")?.addEventListener("change", (e) => {
+      graphEngine.setPhysics({ aiOnlyLinks: Boolean(e.target.checked) });
+    });
+    $("#gpShowClusterTitles")?.addEventListener("change", (e) => {
+      graphEngine.setPhysics({ showClusterTitles: Boolean(e.target.checked) });
+    });
+    $("#gpShowAllLabels")?.addEventListener("change", (e) => {
+      graphEngine.setPhysics({ showAllLabels: Boolean(e.target.checked) });
+    });
+    $("#gpResetDefaultsBtn")?.addEventListener("click", () => {
+      const d = graphEngine.resetPhysics();
+      const setPair = (sid, vid, v) => {
+        if ($(sid)) $(sid).value = String(v);
+        if ($(vid)) $(vid).textContent = String(v);
+      };
+      setPair("#gpClusterSep", "#gpClusterVal", d.clusterSep);
+      setPair("#gpRepelForce", "#gpRepelVal", d.repelForce);
+      setPair("#gpLinkForce", "#gpLinkForceVal", d.linkForce);
+      setPair("#gpLinkDist", "#gpLinkDistVal", d.linkDist);
+      setPair("#gpCenterForce", "#gpCenterVal", d.centerForce);
+      if ($("#gpAiOnlyLinks")) $("#gpAiOnlyLinks").checked = d.aiOnlyLinks;
+      if ($("#gpShowClusterTitles")) $("#gpShowClusterTitles").checked = d.showClusterTitles;
+      if ($("#gpShowAllLabels")) $("#gpShowAllLabels").checked = d.showAllLabels;
+      setTimeout(() => graphEngine.fitToView(), 220);
+    });
     $("#graphAutoSyncPill")?.addEventListener("click", async () => {
       try {
         await api("/api/graph/sync", { method: "POST", body: JSON.stringify({ force: false }) });
@@ -2818,11 +3389,21 @@
       if (e.key === "Enter") savePlanMeta();
     });
 
+    $$("#newTaskPlatforms .plat-chip").forEach((chip) => {
+      chip.addEventListener("click", () => chip.classList.toggle("active"));
+    });
+
+    $("#syncBottleToTasksBtn")?.addEventListener("click", () => {
+      const mins = Number($("#syncBottleToTasksBtn")?.dataset.mins || 0);
+      if (mins >= 30) saveBottleTarget(mins);
+    });
+
     $("#addTaskForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const titleInput = $("#newTaskTitle");
       const title = (titleInput?.value || "").trim();
       if (!title) return;
+      const platforms = $$("#newTaskPlatforms .plat-chip.active").map((c) => c.dataset.plat);
       try {
         await api("/api/tasks", {
           method: "POST",
@@ -2830,7 +3411,8 @@
             day: state.selectedDay,
             title,
             category: $("#newTaskCategory")?.value || "study",
-            target_minutes: Number($("#newTaskMinutes")?.value || 0),
+            target_minutes: Number($("#newTaskMinutes")?.value || 60),
+            platforms,
           }),
         });
         titleInput.value = "";
@@ -2848,6 +3430,77 @@
         });
         showToast(`${res.copied || 0} görev bugüne taşındı`);
         await loadPlan(state.selectedDay);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Odak Kalkanı (Focus Shield) controls
+    $("#shieldEnabledToggle")?.addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ enabled }),
+        });
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(enabled ? "🛡️ Odak Kalkanı açıldı" : "Odak Kalkanı duraklatıldı");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#shieldBedtimeToggle")?.addEventListener("change", async (e) => {
+      const bedtime_enabled = Boolean(e.target.checked);
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ bedtime_enabled }),
+        });
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(bedtime_enabled ? "🌙 Uyku Kalkanı açıldı" : "Uyku Kalkanı kapatıldı");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#shieldBedtimeStartSelect")?.addEventListener("change", async (e) => {
+      const bedtime_start = e.target.value;
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ bedtime_start }),
+        });
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(`🌙 Uyku Kalkanı ${bedtime_start}'den sonra devreye girecek`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#addShieldDomainForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const inp = $("#newShieldDomainInput");
+      const raw = (inp?.value || "").trim().toLowerCase();
+      if (!raw) return;
+      const clean = raw.replace(/^https?:\/\//, "").split("/")[0].replace(/^www\./, "");
+      if (!clean || !clean.includes(".")) {
+        showToast("Geçerli bir site adı gir (ör. tiktok.com)");
+        return;
+      }
+      const next = Array.from(new Set([...(state.shieldData?.blocked_domains || []), clean]));
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ blocked_domains: next }),
+        });
+        inp.value = "";
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(`${clean} Odak Kalkanına eklendi 🛡️`);
       } catch (err) {
         showToast(err.message);
       }
@@ -2983,6 +3636,11 @@
     bindEvents();
     await pollStatus();
     await loadDay(state.selectedDay);
+    if (window.location.hash === "#plan") {
+      switchView("plan");
+    } else if (window.location.hash === "#graph") {
+      switchView("graph");
+    }
     setInterval(pollStatus, 5000);
     // Refresh active day gently ONLY when idle at 1x zoom with no drilldown open
     setInterval(() => {

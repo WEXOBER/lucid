@@ -244,8 +244,11 @@
 
       <!-- VIEW 2: DAILY FOCUS BOTTLE, PLAN & TO-DO LIST -->
       <section id="view-plan" class="view">
-        <div class="plan-workspace">
-          <!-- Left Column: Interactive Apple Liquid Glass Focus Bottle -->
+        <div class="plan-workspace" id="planWorkspace">
+          <!-- Dynamic Curved Glass Pipes connecting each Task Tube directly into the Focus Bottle neck! -->
+          <svg id="planPipesSvg" class="plan-pipes-svg" aria-hidden="true"></svg>
+
+          <!-- Left Column: Interactive Apple Liquid Glass Focus Bottle (lowered gently so pipes flow downward!) -->
           <div class="card bottle-card">
             <div class="bottle-card-head">
               <div>
@@ -397,57 +400,137 @@
               </div>
             </div>
 
-            <!-- 2. Daily To-Do List -->
+            <!-- 2. Daily To-Do List (Liquid-Draining Task Tanks) -->
             <div class="card plan-tasks-card">
               <div class="card-header" style="margin-bottom:12px;">
                 <div>
-                  <h2>Yapılacaklar Listesi</h2>
-                  <p class="muted small" id="tasksProgressLabel">Henüz görev eklenmedi</p>
+                  <h2>Yapılacaklar &amp; Sıvı Tankları</h2>
+                  <p class="muted small" id="tasksProgressLabel">Her görevdeki sıvı, çalıştıkça soldaki odak şişene akar</p>
                 </div>
-                <button class="btn btn-sm btn-ghost hidden" id="carryOverTasksBtn" title="Önceki günden tamamlanmayan görevleri bugüne aktar">
-                  ↩ Dünden Kalanları Taşı
-                </button>
+                <div class="btn-group">
+                  <button class="btn btn-sm btn-ghost hidden" id="syncBottleToTasksBtn" title="Ana odak şişesinin hedefini görevlerinin toplam süresine eşitle">
+                    ⇄ Şişeyi Görevlere Eşitle
+                  </button>
+                  <button class="btn btn-sm btn-ghost hidden" id="carryOverTasksBtn" title="Önceki günden tamamlanmayan görevleri bugüne aktar">
+                    ↩ Dünden Kalanları Taşı
+                  </button>
+                </div>
               </div>
 
-              <form id="addTaskForm" class="add-task-bar">
-                <input
-                  type="text"
-                  id="newTaskTitle"
-                  class="input add-task-input"
-                  placeholder="Yeni görev ekle (Enter ile kaydet)..."
-                  required
-                />
-                <select id="newTaskCategory" class="input add-task-select" aria-label="Kategori">
-                  <option value="study">📐 Ders</option>
-                  <option value="coding">💻 Kodlama</option>
-                  <option value="project">🚀 Proje</option>
-                  <option value="reading">📚 Okuma</option>
-                  <option value="personal">✨ Kişisel</option>
-                </select>
-                <select id="newTaskMinutes" class="input add-task-select" aria-label="Tahmini süre">
-                  <option value="0">Süre yok</option>
-                  <option value="30">30 dk</option>
-                  <option value="45">45 dk</option>
-                  <option value="60" selected>1 sa</option>
-                  <option value="90">1.5 sa</option>
-                  <option value="120">2 sa</option>
-                </select>
-                <button type="submit" class="btn btn-sm btn-primary">+ Ekle</button>
+              <form id="addTaskForm" class="add-task-form">
+                <div class="add-task-bar">
+                  <input
+                    type="text"
+                    id="newTaskTitle"
+                    class="input add-task-input"
+                    placeholder="Örn: Lineer Cebir 3. hafta tekrarı (Enter ile ekle)..."
+                    required
+                  />
+                  <select id="newTaskCategory" class="input add-task-select" aria-label="Kategori">
+                    <option value="study">📐 Ders</option>
+                    <option value="coding">💻 Kodlama</option>
+                    <option value="project">🚀 Proje</option>
+                    <option value="reading">📚 Okuma</option>
+                    <option value="personal">✨ Kişisel</option>
+                  </select>
+                  <select id="newTaskMinutes" class="input add-task-select" aria-label="Hedef süre">
+                    <option value="30">30 dk</option>
+                    <option value="45">45 dk</option>
+                    <option value="60" selected>1 sa</option>
+                    <option value="90">1.5 sa</option>
+                    <option value="120">2 sa</option>
+                    <option value="180">3 sa</option>
+                    <option value="240">4 sa</option>
+                  </select>
+                  <button type="submit" class="btn btn-sm btn-primary">+ Ekle</button>
+                </div>
+                <div class="task-platform-picker" id="newTaskPlatforms">
+                  <span class="muted" style="font-size:11.5px;margin-right:2px;">Hangi platformlarda çalışacaksın?</span>
+                  <button type="button" class="plat-chip active" data-plat="gemini">✦ Gemini</button>
+                  <button type="button" class="plat-chip" data-plat="youtube">▶ YouTube</button>
+                  <button type="button" class="plat-chip" data-plat="google">🔍 Google</button>
+                  <button type="button" class="plat-chip" data-plat="uni">📐 Sowiso / Brightspace</button>
+                  <button type="button" class="plat-chip" data-plat="coding">💻 Kod / Terminal</button>
+                  <button type="button" class="plat-chip" data-plat="ai_other">🤖 ChatGPT / Claude</button>
+                  <button type="button" class="plat-chip" data-plat="reading">📖 Okuma / PDF</button>
+                </div>
               </form>
 
               <div id="planTasksList" class="plan-tasks-list"></div>
             </div>
 
-            <!-- 3. Next Milestone Teaser: Distraction Blocker -->
-            <div class="card blocker-preview-card">
-              <div class="blocker-preview-icon">🛡️</div>
-              <div style="flex:1;min-width:0;">
-                <div style="font-size:14px;font-weight:600;color:#fff;">Odak Kalkanı · Dikkat Dağıtıcı Engelleyici (Sıradaki Adım)</div>
-                <p class="muted small" style="margin-top:3px;line-height:1.5;">
-                  Bir sonraki adımda belirlediğin saat aralıklarında veya <strong>odak şişen %100 dolana kadar</strong> Instagram, X, YouTube Shorts gibi dikkat dağıtıcıları otomatik engelleyen kalkanı buraya ekleyeceğiz.
-                </p>
+            <!-- 3. LIVE FOCUS SHIELD (Distraction Website Blocker) -->
+            <div class="card shield-card" id="shieldCard">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h2>🛡️ Odak Kalkanı (Site Engelleyici)</h2>
+                    <span class="mini-pill" id="shieldLiveStatePill">Kontrol ediliyor...</span>
+                  </div>
+                  <p class="muted small" style="margin-top:3px;">
+                    Günlük odak şişen %100 dolana kadar aşağıdaki sitelere girmeni engeller; acil durumlarda 1 / 5 / 10 dk geçiş izni verir.
+                  </p>
+                </div>
+                <label class="apple-switch" title="Odak Kalkanını Aç / Kapat">
+                  <input type="checkbox" id="shieldEnabledToggle" checked />
+                  <span class="apple-slider"></span>
+                </label>
               </div>
-              <span class="mini-pill">Yakında</span>
+
+              <div class="shield-ext-bar" id="shieldExtBar">
+                <span id="shieldExtStatusText" class="muted small">Chrome eklentisi kontrol ediliyor...</span>
+                <div class="btn-group">
+                  <a class="btn btn-sm btn-ghost" href="/blocked.html?domain=youtube.com&target=https%3A%2F%2Fwww.youtube.com&preview=focus" target="_blank" rel="noopener">
+                    Odak Önizle ↗
+                  </a>
+                  <a class="btn btn-sm btn-ghost" href="/blocked.html?domain=youtube.com&target=https%3A%2F%2Fwww.youtube.com&preview=bedtime" target="_blank" rel="noopener">
+                    🌙 Uyku Önizle ↗
+                  </a>
+                </div>
+              </div>
+
+              <!-- Bedtime Auto-Lock Row (22:00 -> 06:00) -->
+              <div class="shield-bedtime-row">
+                <div style="min-width:0;">
+                  <div style="font-size:13.5px;font-weight:600;color:#fef3c7;">🌙 Uyku Kalkanı (Gece Otomatik Engelleme)</div>
+                  <div class="muted small" style="margin-top:2px;">
+                    Seçili saatten sonra şişe dolsa bile bu siteleri kapatır ve <em>"Yatağına git ve kitap oku"</em> uyarısı verir.
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                  <select id="shieldBedtimeStartSelect" class="input" style="width:auto;padding:6px 10px;font-size:12.5px;" aria-label="Uyku kalkanı başlangıç saati">
+                    <option value="21:00">21:00'den sonra</option>
+                    <option value="21:30">21:30'dan sonra</option>
+                    <option value="22:00" selected>22:00'den sonra</option>
+                    <option value="22:30">22:30'dan sonra</option>
+                    <option value="23:00">23:00'ten sonra</option>
+                    <option value="23:30">23:30'dan sonra</option>
+                    <option value="00:00">00:00'dan sonra</option>
+                  </select>
+                  <label class="apple-switch" title="Uyku Kalkanını Aç / Kapat">
+                    <input type="checkbox" id="shieldBedtimeToggle" checked />
+                    <span class="apple-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="shield-domains-wrap">
+                <div class="shield-chips" id="shieldDomainChips"></div>
+                <form id="addShieldDomainForm" class="shield-add-row">
+                  <input
+                    type="text"
+                    id="newShieldDomainInput"
+                    class="input"
+                    placeholder="Site ekle (ör. tiktok.com, 9gag.com)..."
+                  />
+                  <button type="submit" class="btn btn-sm btn-primary-outline">+ Site Ekle</button>
+                </form>
+              </div>
+
+              <div id="shieldActivePassesWrap" class="shield-passes-wrap hidden">
+                <div class="card-label" style="margin-bottom:6px;">⏱ Aktif Geçici İzinler</div>
+                <div id="shieldActivePasses" class="shield-passes-list"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -469,6 +552,7 @@
                   <span class="status-dot" id="graphSyncDot"></span>
                   <span id="graphSyncText">Otomatik senkron...</span>
                 </button>
+                <button class="btn btn-sm btn-ghost" id="toggleGraphPhysicsBtn" title="Obsidian tarzı fizik, çekim gücü ve küme ayarları">⚙ Fizik</button>
                 <button class="btn btn-sm btn-ghost" id="resetGraphBtn" title="Tüm düğümleri ekrana sığdır">Sığdır</button>
                 <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Markdown</a>
               </div>
@@ -476,7 +560,46 @@
             <div id="graphTagBar" class="tag-filter-bar"></div>
             <div class="canvas-wrap" id="canvasWrap">
               <canvas id="dotGraphCanvas"></canvas>
-              <div class="graph-hint">Sürükle: Taşı · Kaydır: Yakınlaştır · Tıkla: Bilgi &amp; Tüketim Loglarını Aç · Mavi bağlar: Anlamsal ilişki</div>
+
+              <!-- Obsidian-Style Live Force & Cluster Controls Popover -->
+              <div class="graph-physics-panel hidden" id="graphPhysicsPanel">
+                <div class="gp-head">
+                  <span>⚙ Obsidian Grafik Fiziği</span>
+                  <button type="button" class="icon-btn" id="closeGraphPhysicsBtn" style="width:24px;height:24px;font-size:12px;">✕</button>
+                </div>
+                <div class="gp-row">
+                  <div class="gp-label"><span>Küme Ayrışması (Adalar)</span><strong id="gpClusterVal">1.6</strong></div>
+                  <input type="range" id="gpClusterSep" min="0" max="3" step="0.1" value="1.6" />
+                </div>
+                <div class="gp-row">
+                  <div class="gp-label"><span>İtme Gücü (Repel)</span><strong id="gpRepelVal">1.4</strong></div>
+                  <input type="range" id="gpRepelForce" min="0.3" max="3.5" step="0.1" value="1.4" />
+                </div>
+                <div class="gp-row">
+                  <div class="gp-label"><span>Bağ Çekimi (Link Force)</span><strong id="gpLinkForceVal">1.0</strong></div>
+                  <input type="range" id="gpLinkForce" min="0.1" max="2.5" step="0.1" value="1.0" />
+                </div>
+                <div class="gp-row">
+                  <div class="gp-label"><span>Bağ Mesafesi (Link Dist)</span><strong id="gpLinkDistVal">135</strong></div>
+                  <input type="range" id="gpLinkDist" min="50" max="260" step="5" value="135" />
+                </div>
+                <div class="gp-row">
+                  <div class="gp-label"><span>Merkez Çekimi (Center)</span><strong id="gpCenterVal">0.3</strong></div>
+                  <input type="range" id="gpCenterForce" min="0" max="1.2" step="0.05" value="0.3" />
+                </div>
+                <div class="gp-toggle-row">
+                  <label><input type="checkbox" id="gpAiOnlyLinks" /> Sadece AI anlamsal bağlarını göster</label>
+                </div>
+                <div class="gp-toggle-row">
+                  <label><input type="checkbox" id="gpShowClusterTitles" checked /> Küme başlıklarını göster</label>
+                </div>
+                <div class="gp-toggle-row">
+                  <label><input type="checkbox" id="gpShowAllLabels" /> Tüm düğüm isimlerini hep göster</label>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" id="gpResetDefaultsBtn" style="width:100%;margin-top:4px;">Varsayılanlara Sıfırla</button>
+              </div>
+
+              <div class="graph-hint">Sürükle: Taşı · Kaydır: Yakınlaştır · Tıkla: Bilgi &amp; Loglar · ⚙ Fizik: Obsidian çekim ayarları</div>
             </div>
           </div>
 
