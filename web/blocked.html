@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Lucid — Odak Kalkanı</title>
+  <title>Lucid — Bilinçli Odak Kalkanı</title>
   <style>
     :root {
-      --bg: #07080c;
-      --card: rgba(24, 26, 34, 0.78);
-      --border: rgba(255, 255, 255, 0.12);
+      --bg: #06070b;
+      --card: rgba(22, 24, 34, 0.72);
+      --border: rgba(255, 255, 255, 0.13);
       --text: #f5f5f7;
       --muted: #a1a1aa;
       --accent: #0a84ff;
@@ -22,52 +22,72 @@
     body {
       min-height: 100vh;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
-      background:
-        radial-gradient(ellipse 65% 55% at 15% 15%, rgba(10, 132, 255, 0.2), transparent 55%),
-        radial-gradient(ellipse 55% 55% at 85% 85%, rgba(56, 189, 248, 0.14), transparent 55%),
-        radial-gradient(ellipse 50% 40% at 50% 0%, rgba(99, 102, 241, 0.12), transparent 60%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 36px 24px;
       -webkit-font-smoothing: antialiased;
-      transition: background 0.5s ease;
+      position: relative;
+      overflow-x: hidden;
     }
 
-    /* Warm, eye-friendly Midnight & Amber Moonlight theme after 22:00 */
-    body.theme-bedtime {
-      background:
-        radial-gradient(ellipse 65% 55% at 20% 20%, rgba(245, 185, 113, 0.15), transparent 55%),
-        radial-gradient(ellipse 60% 55% at 82% 80%, rgba(99, 102, 241, 0.18), transparent 55%),
-        radial-gradient(ellipse 50% 45% at 50% 5%, rgba(139, 92, 246, 0.12), transparent 60%),
-        #060711;
+    /* Frosted Blurred Ambient Backdrop Orbs */
+    .blur-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .blur-orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(110px);
+      opacity: 0.45;
+      animation: orbDrift 18s ease-in-out infinite alternate;
+    }
+
+    .orb-1 { width: 520px; height: 520px; top: -120px; left: -100px; background: rgba(10, 132, 255, 0.42); }
+    .orb-2 { width: 460px; height: 460px; bottom: -120px; right: -80px; background: rgba(56, 189, 248, 0.34); animation-delay: -5s; }
+    .orb-3 { width: 380px; height: 380px; top: 35%; left: 45%; background: rgba(139, 92, 246, 0.24); animation-delay: -9s; }
+
+    body.theme-bedtime .orb-1 { background: rgba(245, 185, 113, 0.32); }
+    body.theme-bedtime .orb-2 { background: rgba(99, 102, 241, 0.36); }
+    body.theme-bedtime .orb-3 { background: rgba(168, 85, 247, 0.22); }
+
+    @keyframes orbDrift {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(40px, -28px) scale(1.08); }
     }
 
     .gate-shell {
-      width: min(92vw, 960px);
+      position: relative;
+      z-index: 2;
+      width: min(94vw, 1000px);
       background: var(--card);
-      backdrop-filter: blur(36px) saturate(170%);
-      -webkit-backdrop-filter: blur(36px) saturate(170%);
+      backdrop-filter: blur(44px) saturate(180%);
+      -webkit-backdrop-filter: blur(44px) saturate(180%);
       border: 1px solid var(--border);
       border-radius: 32px;
-      padding: 46px 52px;
+      padding: 42px 48px;
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.14),
-        inset 0 0 60px rgba(255, 255, 255, 0.02),
-        0 36px 90px rgba(0, 0, 0, 0.68);
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        inset 0 0 80px rgba(255, 255, 255, 0.025),
+        0 38px 96px rgba(0, 0, 0, 0.72);
       display: flex;
       flex-direction: column;
-      gap: 30px;
+      gap: 26px;
     }
 
     body.theme-bedtime .gate-shell {
-      background: rgba(18, 19, 32, 0.82);
-      border-color: rgba(245, 185, 113, 0.22);
+      background: rgba(18, 19, 32, 0.78);
+      border-color: rgba(245, 185, 113, 0.24);
       box-shadow:
-        inset 0 1px 0 rgba(245, 185, 113, 0.18),
-        0 36px 90px rgba(0, 0, 0, 0.75);
+        inset 0 1px 0 rgba(245, 185, 113, 0.2),
+        0 38px 96px rgba(0, 0, 0, 0.78);
     }
 
     .top-bar {
@@ -84,8 +104,7 @@
       gap: 9px;
       font-size: 14px;
       font-weight: 700;
-      letter-spacing: -0.01em;
-      color: rgba(255, 255, 255, 0.85);
+      color: rgba(255, 255, 255, 0.88);
     }
 
     .brand-dot {
@@ -93,12 +112,12 @@
       height: 10px;
       border-radius: 50%;
       background: linear-gradient(135deg, #38bdf8, #0a84ff);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.75);
     }
 
     body.theme-bedtime .brand-dot {
       background: linear-gradient(135deg, #fde68a, #f59e0b);
-      box-shadow: 0 0 12px rgba(245, 185, 113, 0.7);
+      box-shadow: 0 0 12px rgba(245, 185, 113, 0.75);
     }
 
     .top-pills {
@@ -153,12 +172,12 @@
       color: #c7d2fe;
     }
 
-    /* Main 2-Column Aesthetic Stage */
+    /* Main 2-Column Stage */
     .gate-grid {
       display: grid;
-      grid-template-columns: 270px 1fr;
-      gap: 44px;
-      align-items: center;
+      grid-template-columns: 260px 1fr;
+      gap: 40px;
+      align-items: start;
     }
 
     .visual-col {
@@ -166,31 +185,28 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 26px 20px;
+      padding: 26px 18px;
       border-radius: 24px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
       text-align: center;
-      gap: 12px;
+      gap: 10px;
     }
 
     body.theme-bedtime .visual-col {
-      background: rgba(245, 185, 113, 0.04);
-      border-color: rgba(245, 185, 113, 0.16);
+      background: rgba(245, 185, 113, 0.045);
+      border-color: rgba(245, 185, 113, 0.18);
     }
 
     .mini-bottle-svg {
-      width: 170px;
-      height: 240px;
+      width: 165px;
+      height: 235px;
       overflow: visible;
       filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.5));
     }
 
-    .bottle-liquid-group {
-      transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
+    .bottle-liquid-group { transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
     .bottle-wave-front { animation: waveShift 5s linear infinite; }
     .bottle-wave-back { animation: waveShiftRev 7.2s linear infinite; }
 
@@ -212,16 +228,12 @@
       line-height: 1.1;
     }
 
-    .visual-sub-val {
-      font-size: 13.5px;
-      color: var(--muted);
-    }
+    .visual-sub-val { font-size: 13px; color: var(--muted); }
 
-    /* Bedtime Moon Visual */
     .moon-svg {
-      width: 168px;
-      height: 168px;
-      filter: drop-shadow(0 0 28px rgba(245, 185, 113, 0.36));
+      width: 160px;
+      height: 160px;
+      filter: drop-shadow(0 0 28px rgba(245, 185, 113, 0.38));
       animation: moonFloat 5.5s ease-in-out infinite;
     }
 
@@ -230,19 +242,16 @@
       50% { transform: translateY(-7px); }
     }
 
-    .star-twinkle {
-      animation: twinkle 3.2s ease-in-out infinite;
-    }
+    .star-twinkle { animation: twinkle 3.2s ease-in-out infinite; }
     .star-twinkle.s2 { animation-delay: 1.1s; }
     .star-twinkle.s3 { animation-delay: 2.0s; }
-
     @keyframes twinkle {
       0%, 100% { opacity: 0.95; transform: scale(1); }
       50% { opacity: 0.3; transform: scale(0.82); }
     }
 
     .bedtime-clock {
-      font-size: 42px;
+      font-size: 40px;
       font-weight: 700;
       letter-spacing: -0.04em;
       color: #fef3c7;
@@ -253,27 +262,25 @@
     .content-col {
       display: flex;
       flex-direction: column;
-      gap: 22px;
+      gap: 20px;
       min-width: 0;
     }
 
     h1 {
-      font-size: 33px;
+      font-size: 32px;
       font-weight: 700;
       letter-spacing: -0.035em;
       line-height: 1.18;
       color: #ffffff;
     }
 
-    body.theme-bedtime h1 {
-      color: #fff8eb;
-    }
+    body.theme-bedtime h1 { color: #fff8eb; }
 
     .subtitle {
-      font-size: 15.5px;
+      font-size: 15px;
       color: var(--muted);
-      line-height: 1.62;
-      margin-top: 10px;
+      line-height: 1.6;
+      margin-top: 8px;
     }
 
     .section-eyebrow {
@@ -282,22 +289,18 @@
       letter-spacing: 0.07em;
       text-transform: uppercase;
       color: var(--muted);
-      margin-bottom: 10px;
+      margin-bottom: 9px;
     }
 
-    .tasks-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
+    .tasks-list { display: flex; flex-direction: column; gap: 9px; }
 
     .task-pick-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding: 15px 18px;
-      border-radius: 16px;
+      padding: 13px 16px;
+      border-radius: 15px;
       background: rgba(255, 255, 255, 0.045);
       border: 1px solid rgba(255, 255, 255, 0.1);
       transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
@@ -309,30 +312,15 @@
       transform: translateY(-1px);
     }
 
-    .task-pick-main {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .task-pick-title {
-      font-size: 15.5px;
-      font-weight: 600;
-      color: #ffffff;
-      line-height: 1.3;
-    }
-
-    .task-pick-meta {
-      font-size: 12.5px;
-      color: var(--muted);
-      margin-top: 4px;
-      font-variant-numeric: tabular-nums;
-    }
+    .task-pick-main { flex: 1; min-width: 0; }
+    .task-pick-title { font-size: 15px; font-weight: 600; color: #ffffff; }
+    .task-pick-meta { font-size: 12px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
 
     .task-mini-bar {
-      margin-top: 8px;
-      height: 6px;
+      margin-top: 7px;
+      height: 5px;
       width: 100%;
-      max-width: 260px;
+      max-width: 240px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.08);
       overflow: hidden;
@@ -344,58 +332,96 @@
       background: linear-gradient(90deg, #0a84ff, #38bdf8);
     }
 
+    /* Distraction Parking Lot ("Sonraya Park Et") */
+    .parking-box {
+      padding: 16px 18px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, rgba(48, 209, 88, 0.08) 0%, rgba(10, 132, 255, 0.08) 100%);
+      border: 1px solid rgba(56, 189, 248, 0.26);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .parking-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .parking-desc {
+      font-size: 12.5px;
+      color: #c4c4cc;
+      line-height: 1.48;
+    }
+
+    .parking-form {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .parking-saved-msg {
+      font-size: 12.5px;
+      color: #63e686;
+      font-weight: 600;
+    }
+
     /* Bedtime Calm Ritual Cards */
     .ritual-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 12px;
+      gap: 11px;
     }
 
     .ritual-card {
-      padding: 16px 15px;
+      padding: 15px 14px;
       border-radius: 16px;
       background: rgba(245, 185, 113, 0.06);
       border: 1px solid rgba(245, 185, 113, 0.18);
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
 
-    .ritual-icon { font-size: 22px; }
+    .ritual-icon { font-size: 21px; }
     .ritual-title { font-size: 13.5px; font-weight: 600; color: #fef3c7; }
     .ritual-desc { font-size: 12px; color: #b4b4c6; line-height: 1.45; }
 
-    .quick-create-form {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
+    .quick-create-form { display: flex; gap: 10px; flex-wrap: wrap; }
 
-    .input {
+    .input, .textarea {
       flex: 1;
-      min-width: 230px;
+      min-width: 220px;
       background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 14px;
-      padding: 13px 16px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 13px;
+      padding: 11px 14px;
       color: #ffffff;
       font-family: inherit;
-      font-size: 14.5px;
+      font-size: 14px;
       outline: none;
     }
 
-    .input:focus { border-color: var(--accent); }
-    .select-min { flex: 0 0 auto; min-width: 105px; }
+    .input:focus, .textarea:focus { border-color: var(--accent); }
+    .select-min { flex: 0 0 auto; min-width: 100px; }
+
+    .textarea {
+      width: 100%;
+      resize: vertical;
+      line-height: 1.6;
+      min-height: 120px;
+    }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 7px;
-      padding: 12px 22px;
+      padding: 11px 20px;
       border-radius: 999px;
       font-family: inherit;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
       border: 1px solid transparent;
       cursor: pointer;
@@ -403,87 +429,147 @@
       transition: all 0.16s ease;
     }
 
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none !important;
+    }
+
     .btn-primary {
       background: var(--accent);
       color: #ffffff;
-      box-shadow: 0 6px 20px rgba(10, 132, 255, 0.36);
+      box-shadow: 0 6px 20px rgba(10, 132, 255, 0.35);
     }
-    .btn-primary:hover { background: #2997ff; transform: translateY(-1px); }
-
-    .btn-amber {
-      background: rgba(245, 185, 113, 0.2);
-      border-color: rgba(245, 185, 113, 0.45);
-      color: #fef3c7;
-    }
-    .btn-amber:hover { background: rgba(245, 185, 113, 0.3); }
+    .btn-primary:hover:not(:disabled) { background: #2997ff; transform: translateY(-1px); }
 
     .btn-emerald {
       background: rgba(48, 209, 88, 0.22);
       border-color: rgba(48, 209, 88, 0.48);
       color: #86efac;
     }
+    .btn-emerald:hover:not(:disabled) { background: rgba(48, 209, 88, 0.32); }
 
-    .btn-sm { padding: 8px 16px; font-size: 13px; }
+    .btn-amber {
+      background: rgba(245, 185, 113, 0.2);
+      border-color: rgba(245, 185, 113, 0.45);
+      color: #fef3c7;
+    }
 
-    .bottom-bar {
-      padding-top: 22px;
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.055);
+      border-color: rgba(255, 255, 255, 0.13);
+      color: #d4d4d8;
+    }
+    .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); color: #ffffff; }
+
+    .btn-sm { padding: 8px 15px; font-size: 12.5px; }
+
+    /* 100-Word Mindful Reflection Section */
+    .reflection-gate {
+      padding-top: 20px;
       border-top: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .reflection-trigger-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 18px;
+      gap: 12px;
       flex-wrap: wrap;
     }
 
-    .pass-group {
+    .reflection-box {
+      padding: 20px 22px;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+
+    .reflection-prompts {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 13px;
+      color: #d4d4d8;
+      line-height: 1.5;
+    }
+
+    .reflection-prompts li::before {
+      content: "• ";
+      color: var(--cyan);
+      font-weight: 700;
+    }
+
+    .word-meter-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .word-meter-top {
       display: flex;
       align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .pass-label {
+      justify-content: space-between;
       font-size: 12.5px;
       color: var(--muted);
-      margin-right: 4px;
+      font-variant-numeric: tabular-nums;
     }
 
-    .pass-btn {
-      padding: 8px 16px;
+    .word-meter-bar {
+      height: 7px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.13);
-      color: #d4d4d8;
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.15s ease;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
     }
 
-    .pass-btn:hover {
-      background: rgba(255, 159, 10, 0.18);
-      border-color: rgba(255, 159, 10, 0.45);
-      color: #ffd89b;
+    .word-meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #ff9f0a, #38bdf8);
+      transition: width 0.2s ease, background 0.25s ease;
+    }
+
+    .word-meter-fill.ready {
+      background: linear-gradient(90deg, #30d158, #4ade80);
+    }
+
+    .reflection-whisper {
+      font-size: 12.5px;
+      color: #93c5fd;
+      min-height: 18px;
     }
 
     .status-toast {
-      font-size: 13.5px;
+      font-size: 13px;
       color: #7dd3fc;
       font-weight: 500;
     }
 
     .hidden { display: none !important; }
 
-    @media (max-width: 820px) {
-      .gate-shell { padding: 28px 24px; border-radius: 24px; }
-      .gate-grid { grid-template-columns: 1fr; gap: 24px; }
+    @media (max-width: 860px) {
+      .gate-shell { padding: 26px 22px; border-radius: 24px; }
+      .gate-grid { grid-template-columns: 1fr; gap: 22px; }
       .ritual-grid { grid-template-columns: 1fr; }
-      h1 { font-size: 26px; }
+      h1 { font-size: 25px; }
     }
   </style>
 </head>
 <body>
+  <div class="blur-backdrop">
+    <div class="blur-orb orb-1"></div>
+    <div class="blur-orb orb-2"></div>
+    <div class="blur-orb orb-3"></div>
+  </div>
+
   <main class="gate-shell">
     <div class="top-bar">
       <div class="brand-mark">
@@ -497,9 +583,8 @@
     </div>
 
     <div class="gate-grid">
-      <!-- Left Focal Visual: Animated Glass Bottle (Daytime) OR Serene Glowing Moon (Bedtime) -->
+      <!-- Left Visual: Live Glass Bottle OR Bedtime Moon -->
       <div class="visual-col">
-        <!-- Daytime Glass Bottle -->
         <div id="bottleVisualWrap">
           <svg class="mini-bottle-svg" viewBox="0 0 240 360" aria-hidden="true">
             <defs>
@@ -533,10 +618,9 @@
             <rect x="78" y="34" width="84" height="12" rx="6" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.3)" stroke-width="1.5" />
           </svg>
           <div class="visual-big-val" id="bottlePctBig">%0</div>
-          <div class="visual-sub-val" id="bottleSubBig">Hedefe kalan süre hesaplanıyor...</div>
+          <div class="visual-sub-val" id="bottleSubBig">Hedefe kalan süre...</div>
         </div>
 
-        <!-- Bedtime Moon & Stars -->
         <div id="moonVisualWrap" class="hidden">
           <svg class="moon-svg" viewBox="0 0 200 200" aria-hidden="true">
             <defs>
@@ -557,7 +641,7 @@
         </div>
       </div>
 
-      <!-- Right Main Content Column -->
+      <!-- Right Main Content -->
       <div class="content-col">
         <div>
           <h1 id="gateHeading">Önce bugünkü işlerine odaklanalım.</h1>
@@ -570,13 +654,13 @@
           <a class="btn btn-emerald" id="continueUnlockedBtn" href="#">🎉 Şişen Doldu — Siteye Devam Et →</a>
         </div>
 
-        <!-- Daytime Tasks Picker -->
+        <!-- Daytime Tasks -->
         <section id="tasksSection">
           <div class="section-eyebrow" id="tasksEyebrow">Bugünkü Yapılacakların</div>
           <div id="tasksContainer" class="tasks-list"></div>
         </section>
 
-        <!-- Bedtime Serene Reading Ritual -->
+        <!-- Bedtime Calm Ritual -->
         <section id="bedtimeSection" class="hidden">
           <div class="section-eyebrow" style="color:#f5b971;">Gece Ritüeli</div>
           <div class="ritual-grid">
@@ -588,14 +672,35 @@
             <div class="ritual-card">
               <div class="ritual-icon">📵</div>
               <div class="ritual-title">Ekran ışığını kapat</div>
-              <div class="ritual-desc">Mavi ışıktan uzaklaştığında çok daha kaliteli ve derin uyursun.</div>
+              <div class="ritual-desc">Mavi ışıktan uzaklaştığında çok daha kaliteli uyursun.</div>
             </div>
             <div class="ritual-card">
               <div class="ritual-icon">🌅</div>
               <div class="ritual-title">Yarına dinç başla</div>
-              <div class="ritual-desc">Sabah odak şişeni doldurmak için en büyük gücün iyi bir uyku.</div>
+              <div class="ritual-desc">Yarınki şişeni doldurmak için en büyük gücün iyi bir uyku.</div>
             </div>
           </div>
+        </section>
+
+        <!-- Distraction Parking Lot ("Aklına Bir Şey mi Takıldı? Sonraya Park Et!") -->
+        <section class="parking-box" id="parkingBox">
+          <div>
+            <div class="parking-title">📌 Aklına Bir Şey mi Takıldı? Şimdi Dağılma, Sonraya Park Et!</div>
+            <div class="parking-desc" id="parkingDesc">
+              Çalışırken bir anda bakman gereken bir şey aklına geldiyse buraya kaydet — şişen %100 dolunca Odak &amp; Plan'da seni bekliyor olacak.
+            </div>
+          </div>
+          <form class="parking-form" id="gateParkingForm">
+            <input
+              type="text"
+              id="gateParkingInput"
+              class="input"
+              placeholder="Örn: Şu videoyu izle / Şu konuyu araştır / Şu mesaja bak..."
+              required
+            />
+            <button type="submit" class="btn btn-emerald btn-sm">📌 Park Et</button>
+          </form>
+          <div id="gateParkingSaved" class="parking-saved-msg hidden"></div>
         </section>
 
         <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
@@ -605,22 +710,59 @@
       </div>
     </div>
 
-    <div class="bottom-bar" id="passSection">
-      <div class="pass-group">
-        <span class="pass-label">Acil bir işin mi var? Kısa süreli geçiş izni al (süre bitince kalkan kapanır):</span>
-        <button class="pass-btn" data-mins="1">⏱ 1 Dakika</button>
-        <button class="pass-btn" data-mins="5">⏱ 5 Dakika</button>
-        <button class="pass-btn" data-mins="10">⏱ 10 Dakika</button>
+    <!-- Mindful 100-Word Reflection Gate (Replaces easy impulsive bypass!) -->
+    <section class="reflection-gate" id="reflectionGateSection">
+      <div class="reflection-trigger-row">
+        <span style="font-size:13px;color:var(--muted);">
+          Yine de bu siteye girmek zorunda mısın? Direkt geçiş yerine <strong>100 kelimelik bilinçli yansıtma</strong> yazarak <strong>3 dakikalık</strong> izin açabilirsin.
+        </span>
+        <button type="button" class="btn btn-sm btn-ghost" id="toggleReflectionBtn">
+          🪞 Yansıtma Yaz (100 Kelime → 3 dk)
+        </button>
       </div>
-    </div>
+
+      <div class="reflection-box hidden" id="reflectionBox">
+        <ul class="reflection-prompts">
+          <li>Şu an aslında hangi görev üstünde olman gerekiyordu?</li>
+          <li id="reflectDomainPrompt">Şu an bu siteye girmek istemenin gerçek sebebi ne? (Zorlanma, sıkılma, kaçış, anlık merak?)</li>
+          <li>Aklındaki şeyi yukarıdan <strong>Sonraya Park Et</strong> yapıp kaldığın işe dönmek daha iyi olmaz mı?</li>
+        </ul>
+
+        <textarea
+          id="reflectionTextarea"
+          class="textarea"
+          placeholder="Dürüstçe yazmaya başla... Çoğu zaman 40–50. kelimede bile bu siteye girme dürtünün azaldığını fark edeceksin."
+        ></textarea>
+
+        <div class="word-meter-wrap">
+          <div class="word-meter-top">
+            <span id="wordCountLabel">0 / 100 kelime</span>
+            <span id="uniqueWordHint">En az 100 anlamlı kelime</span>
+          </div>
+          <div class="word-meter-bar">
+            <div class="word-meter-fill" id="wordMeterFill"></div>
+          </div>
+          <div class="reflection-whisper" id="reflectionWhisper"></div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <a class="btn btn-sm btn-emerald" href="/#plan">✓ Vazgeçtim, İşime Dönüyorum</a>
+          <button type="button" class="btn btn-sm btn-primary" id="submitReflectionPassBtn" disabled>
+            🔒 100 Kelime Dolunca 3 Dakikalık İzin Açılır
+          </button>
+        </div>
+      </div>
+    </section>
   </main>
 
   <script>
     (() => {
       const qs = new URLSearchParams(window.location.search);
       const domain = qs.get("domain") || "bu site";
+      const isAppBlock = domain.toLowerCase().startsWith("app:");
+      const displayTarget = isAppBlock ? domain.slice(4).trim() : domain;
       const targetUrl = qs.get("target") || (domain.includes(".") ? `https://${domain}` : "/");
-      const previewMode = qs.get("preview") || ""; // "bedtime" | "focus" | ""
+      const previewMode = qs.get("preview") || "";
 
       const $ = (s) => document.querySelector(s);
       const esc = (s) =>
@@ -642,21 +784,25 @@
 
       function updateLiveClock() {
         const now = new Date();
-        const hh = String(now.getHours()).padStart(2, "0");
-        const mm = String(now.getMinutes()).padStart(2, "0");
         const el = $("#bedtimeClock");
-        if (el) el.textContent = `${hh}:${mm}`;
+        if (el) el.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
       }
       updateLiveClock();
       setInterval(updateLiveClock, 15000);
 
+      let gateData = null;
+
+      $("#reflectDomainPrompt").textContent = isAppBlock
+        ? `Şu an ${displayTarget} uygulamasını açmak istemenin gerçek sebebi ne? (Zorlanma, sıkılma, kaçış, anlık merak?)`
+        : `Şu an ${displayTarget} sitesine girmek istemenin gerçek sebebi ne? (Zorlanma, sıkılma, kaçış, anlık merak?)`;
+
       async function loadGate() {
         try {
-          const res = await fetch("/api/shield");
+          const res = await fetch("/api/shield?tasks=1");
           const data = await res.json();
+          gateData = data;
           const namePrefix = data.user_name ? `${data.user_name}, ` : "";
           const pct = Math.min(100, Math.round(data.fill_pct || 0));
-
           const isBedtime = previewMode === "bedtime" || (previewMode !== "focus" && Boolean(data.is_bedtime));
 
           if (isBedtime) {
@@ -668,12 +814,14 @@
 
             const bStart = data.bedtime_start || "22:00";
             const bEnd = data.bedtime_end || "06:00";
-            $("#shieldDomainPill").textContent = `🌙 ${domain} · Uyku Kalkanı`;
+            $("#shieldDomainPill").textContent = `🌙 ${displayTarget} · Uyku Kalkanı`;
             $("#statusPill").textContent = `🌙 Uyku Vakti (${bStart}–${bEnd})`;
             $("#bedtimeWindowSub").textContent = `Uyku Kalkanı · ${bStart} – ${bEnd}`;
             $("#gateHeading").textContent = `${namePrefix}uyuma vakti geldi. Yatağına git ve kitap oku.`;
             $("#gateSubtitle").textContent =
-              `Saat ${bStart}'den sonra bu siteleri senin için otomatik kapattık. Ekranı bırak, gözlerini dinlendir ve huzurlu bir uykuya geç.`;
+              `Saat ${bStart}'den sonra bu siteleri senin için otomatik kapattık. Aklına bir şey geldiyse yarına park et, ekranı kapat ve uyu.`;
+            $("#parkingDesc").textContent =
+              "Gece aklına takılan bir şey mi var? Buraya park et ki zihnin rahatlasın — yarın gündüz bakarsın.";
 
             const goBtn = $("#goLucidBtn");
             goBtn.className = "btn btn-amber";
@@ -681,14 +829,15 @@
             return;
           }
 
-          // Daytime Focus Bottle Mode
           document.body.classList.remove("theme-bedtime");
           $("#bottleVisualWrap").classList.remove("hidden");
           $("#moonVisualWrap").classList.add("hidden");
           $("#tasksSection").classList.remove("hidden");
           $("#bedtimeSection").classList.add("hidden");
 
-          $("#shieldDomainPill").textContent = `🛡️ ${domain} · Odak Kalkanı`;
+          $("#shieldDomainPill").textContent = isAppBlock
+            ? `🛡️ ${displayTarget} (Uygulama Kalkanı)`
+            : `🛡️ ${displayTarget} · Odak Kalkanı`;
           const translateY = 336 - (pct / 100) * (336 - 84);
           $("#gateLiquidGroup").style.transform = `translateY(${translateY.toFixed(1)}px)`;
           $("#bottlePctBig").textContent = `%${pct}`;
@@ -707,7 +856,7 @@
               : "Bugünkü çalışma hedefini tamamladın. Artık gönül rahatlığıyla devam edebilirsin.";
             $("#unlockedActions").classList.remove("hidden");
             $("#continueUnlockedBtn").href = targetUrl;
-            $("#passSection").classList.add("hidden");
+            $("#reflectionGateSection").classList.add("hidden");
           } else {
             $("#statusPill").textContent = `💧 Şişen %${pct} · ${fmtDur(data.remaining_seconds)} kaldı`;
             $("#bottleSubBig").textContent = `${fmtDur(data.focus_seconds)} / ${fmtDur(data.target_seconds)} hedef`;
@@ -720,25 +869,20 @@
             if (!data.goal_reached || previewMode === "focus") {
               $("#gateHeading").textContent = `${namePrefix}önce bugünkü işlerine odaklanalım.`;
               $("#gateSubtitle").textContent =
-                "Yapılacaklar listenden birini seç ve hemen yapmaya başla. Şişen %100 dolduğunda bu site otomatik açılacak.";
+                "Yapılacaklar listenden birini seç ve hemen yapmaya başla. Aklına başka bir şey takıldıysa aşağıdan sonraya park edebilirsin.";
             }
             $("#tasksEyebrow").textContent = `Yapılacaklar Listenden Birini Seç (${tasks.length})`;
             container.innerHTML = tasks
-              .slice(0, 5)
+              .slice(0, 4)
               .map((t) => {
                 const remPct = Math.max(0, Math.min(100, Math.round(t.remaining_pct ?? 100)));
-                const remText =
-                  t.remaining_seconds > 0
-                    ? `${fmtDur(t.remaining_seconds)} kaldı`
-                    : "Neredeyse tamamlandı";
+                const remText = t.remaining_seconds > 0 ? `${fmtDur(t.remaining_seconds)} kaldı` : "Neredeyse tamamlandı";
                 return `
                   <div class="task-pick-row">
                     <div class="task-pick-main">
                       <div class="task-pick-title">${esc(t.title)}</div>
                       <div class="task-pick-meta">Hedef: ${fmtDur((t.target_minutes || 60) * 60)} · ${esc(remText)}</div>
-                      <div class="task-mini-bar">
-                        <div class="task-mini-bar-fill" style="width:${remPct}%;"></div>
-                      </div>
+                      <div class="task-mini-bar"><div class="task-mini-bar-fill" style="width:${remPct}%;"></div></div>
                     </div>
                     <button class="btn btn-primary btn-sm start-task-btn" data-tid="${t.id}">
                       ${t.is_running ? "💧 Devam Et" : "▶ Bunu Başlat"}
@@ -765,7 +909,7 @@
             if (!data.goal_reached || previewMode === "focus") {
               $("#gateHeading").textContent = `${namePrefix}bugün neler yapman gerekiyor?`;
               $("#gateSubtitle").textContent =
-                "Şu an yapılacaklar listen boş. Önce bugün neye odaklanacağına karar ver, ilk görevini ekleyip hemen başla.";
+                "Şu an yapılacaklar listen boş. Önce bugün neye odaklanacağına karar ver ve hemen ilk görevini ekle.";
             }
             $("#tasksEyebrow").textContent = "Bugünün İlk Görevini Belirle";
             container.innerHTML = `
@@ -808,31 +952,111 @@
         }
       }
 
-      document.querySelectorAll(".pass-btn").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const mins = Number(btn.dataset.mins || 5);
-          btn.disabled = true;
-          $("#statusToast").textContent = `${mins} dakikalık geçici izin açılıyor...`;
-          try {
-            const res = await fetch("/api/shield/pass", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ domain, minutes: mins }),
-            });
-            if (res.ok) {
-              $("#statusToast").textContent = `✓ ${domain} için ${mins} dakikalık izin açıldı!`;
-              setTimeout(() => {
-                window.location.replace(targetUrl);
-              }, 300);
-            } else {
-              btn.disabled = false;
-              $("#statusToast").textContent = "İzin açılamadı.";
-            }
-          } catch {
-            btn.disabled = false;
-            $("#statusToast").textContent = "Bağlantı hatası.";
+      // Distraction Parking Lot submit
+      $("#gateParkingForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = $("#gateParkingInput");
+        const txt = (inp?.value || "").trim();
+        if (!txt) return;
+        try {
+          const res = await fetch("/api/parking-lot", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              day: gateData?.today || new Date().toISOString().slice(0, 10),
+              text: txt,
+              source_domain: domain,
+              source_url: targetUrl.startsWith("http") ? targetUrl : "",
+            }),
+          });
+          if (res.ok) {
+            inp.value = "";
+            const savedEl = $("#gateParkingSaved");
+            savedEl.textContent =
+              "✓ Güvende! Aklından çıktı — şişen %100 dolunca Odak & Plan sayfasında seni bekliyor olacak. Şimdi kaldığın işe dönebilirsin!";
+            savedEl.classList.remove("hidden");
           }
-        });
+        } catch {
+          $("#statusToast").textContent = "Kaydedilemedi.";
+        }
+      });
+
+      // Mindful 100-Word Reflection Toggle & Live Word Counter
+      $("#toggleReflectionBtn")?.addEventListener("click", () => {
+        const box = $("#reflectionBox");
+        const willOpen = box.classList.contains("hidden");
+        box.classList.toggle("hidden", !willOpen);
+        if (willOpen) {
+          setTimeout(() => $("#reflectionTextarea")?.focus(), 40);
+        }
+      });
+
+      const updateWordCount = () => {
+        const text = ($("#reflectionTextarea")?.value || "").trim();
+        const words = text.match(/[A-Za-zçğıöşüÇĞİÖŞÜ0-9']+/g) || [];
+        const uniqueMeaningful = new Set(words.map((w) => w.toLowerCase()).filter((w) => w.length >= 3));
+        const count = words.length;
+        const pct = Math.min(100, Math.round((count / 100) * 100));
+        const isReady = count >= 100 && uniqueMeaningful.size >= 28;
+
+        $("#wordCountLabel").textContent = `${count} / 100 kelime`;
+        $("#uniqueWordHint").textContent =
+          count >= 100 && uniqueMeaningful.size < 28
+            ? `Farklı kelimeler kullan (${uniqueMeaningful.size}/28)`
+            : isReady
+            ? "✓ Yansıtma tamamlandı"
+            : `${Math.max(0, 100 - count)} kelime kaldı`;
+
+        const fill = $("#wordMeterFill");
+        fill.style.width = `${pct}%`;
+        fill.classList.toggle("ready", isReady);
+
+        const whisper = $("#reflectionWhisper");
+        if (count >= 40 && count < 100) {
+          whisper.textContent = "💭 Harika farkındalık — bunu yazarken bile siteye girme dürtün azaldıysa yukarıdan işine dönebilirsin.";
+        } else if (isReady) {
+          whisper.textContent = "✨ Kendini dinlediğin için teşekkürler. Yine de girmek istiyorsan 3 dakikalık izin açabilir veya şimdi işine dönebilirsin.";
+        } else {
+          whisper.textContent = "";
+        }
+
+        const btn = $("#submitReflectionPassBtn");
+        btn.disabled = !isReady;
+        btn.textContent = isReady
+          ? "🔓 3 Dakikalık Geçiş İzni Aç (3 dk sonra kilitlenir)"
+          : `🔒 100 Kelime Dolunca 3 Dakikalık İzin Açılır (${count}/100)`;
+      };
+
+      $("#reflectionTextarea")?.addEventListener("input", updateWordCount);
+
+      $("#submitReflectionPassBtn")?.addEventListener("click", async () => {
+        const btn = $("#submitReflectionPassBtn");
+        const text = ($("#reflectionTextarea")?.value || "").trim();
+        btn.disabled = true;
+        btn.textContent = "İzin açılıyor...";
+        try {
+          const res = await fetch("/api/shield/reflect-pass", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain, text }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            if (isAppBlock) {
+              $("#statusToast").textContent = `✓ ${displayTarget} 3 dakikalığına serbest! Şimdi uygulamaya geçebilirsin — 3 dk sonra tekrar kilitlenir.`;
+              btn.textContent = `✓ ${displayTarget} 3 Dakikalığına Açık`;
+            } else {
+              $("#statusToast").textContent = `✓ ${displayTarget} için 3 dakikalık izin açıldı!`;
+              setTimeout(() => window.location.replace(targetUrl), 300);
+            }
+          } else {
+            $("#statusToast").textContent = `⚠ ${data.error || "İzin açılamadı."}`;
+            updateWordCount();
+          }
+        } catch {
+          $("#statusToast").textContent = "Bağlantı hatası.";
+          updateWordCount();
+        }
       });
 
       loadGate();

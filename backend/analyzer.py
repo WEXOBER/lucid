@@ -3100,3 +3100,361 @@ def run_ai_knowledge_extraction(day_str: str) -> Dict[str, Any]:
         }
     except Exception as exc:
         return {"ok": False, "error": f"AI Dot ayrıştırma hatası: {exc}"}
+
+
+# ---------- #7: Weekly Trends & Deep Productivity Insights ----------
+def analyze_weekly_trends(anchor_day_str: str) -> Dict[str, Any]:
+    from datetime import date as _date, timedelta as _td
+
+    today_dt = _date.today()
+    try:
+        anchor_dt = _date.fromisoformat(anchor_day_str)
+    except Exception:
+        anchor_dt = today_dt
+    end_dt = min(anchor_dt, today_dt)
+    tr_days = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+
+    this_daily: List[Dict[str, Any]] = []
+    this_focus = 0
+    this_learning = 0
+    this_drift = 0
+    this_active = 0
+    hourly_focus = [0] * 24
+    distractor_sec: Dict[str, int] = defaultdict(int)
+    focus_driver_sec: Dict[str, int] = defaultdict(int)
+
+    for offset in range(6, -1, -1):
+        d_obj = end_dt - _td(days=offset)
+        d_str = d_obj.isoformat()
+        day_data = analyze_day(d_str)
+        summ = day_data.get("summary") or {}
+        f_sec = int(summ.get("focus_seconds") or 0)
+        l_sec = int(summ.get("learning_seconds") or 0)
+        dr_sec = int(summ.get("drift_seconds") or 0)
+        act_sec = int(summ.get("total_active_seconds") or 0)
+
+        this_focus += f_sec
+        this_learning += l_sec
+        this_drift += dr_sec
+        this_active += act_sec
+
+        this_daily.append(
+            {
+                "day": d_str,
+                "weekday_short": tr_days[d_obj.weekday()],
+                "day_num": d_obj.day,
+                "focus_seconds": f_sec,
+                "drift_seconds": dr_sec,
+                "total_seconds": act_sec,
+            }
+        )
+
+        for s in day_data.get("sessions") or []:
+            dur = int(s.get("duration_seconds") or 0)
+            if dur <= 0:
+                continue
+            intent = s.get("intent") or ""
+            src_name = (s.get("domain") or s.get("app_name") or "").replace("www.", "").strip()
+            if not src_name or src_name.lower() in ("idle", "özel / maskelenmiş"):
+                continue
+
+            if intent in ("deep_focus", "learning"):
+                focus_driver_sec[src_name] += dur
+                sh = s.get("start_hhmm") or ""
+                if len(sh) >= 2 and sh[:2].isdigit():
+                    hr = max(0, min(23, int(sh[:2])))
+                    hourly_focus[hr] += dur
+            elif intent == "drift":
+                distractor_sec[src_name] += dur
+
+    # Previous 7-day window comparison
+    prev_focus = 0
+    prev_drift = 0
+    prev_active = 0
+    for offset in range(13, 6, -1):
+        d_str = (end_dt - _td(days=offset)).isoformat()
+        day_data = analyze_day(d_str)
+        summ = day_data.get("summary") or {}
+        prev_focus += int(summ.get("focus_seconds") or 0)
+        prev_drift += int(summ.get("drift_seconds") or 0)
+        prev_active += int(summ.get("total_active_seconds") or 0)
+
+    focus_delta_pct = None
+    if prev_focus >= 300:
+        focus_delta_pct = round(((this_focus - prev_focus) / prev_focus) * 100)
+    drift_delta_pct = None
+    if prev_drift >= 300:
+        drift_delta_pct = round(((this_drift - prev_drift) / prev_drift) * 100)
+
+    # Best 3-hour contiguous focus window
+    best_win_sec = 0
+    best_start_hr = -1
+    for h in range(0, 22):
+        win_sec = hourly_focus[h] + hourly_focus[h + 1] + hourly_focus[h + 2]
+        if win_sec > best_win_sec:
+            best_win_sec = win_sec
+            best_start_hr = h
+    peak_window = (
+        f"{best_start_hr:02d}:00–{(best_start_hr + 3):02d}:00"
+        if best_start_hr >= 0 and best_win_sec >= 600
+        else "Henüz yeterli veri yok"
+    )
+
+    top_distractors = [
+        {
+            "name": name,
+            "seconds": sec,
+            "pct": round((sec / max(1, this_drift)) * 100),
+        }
+        for name, sec in sorted(distractor_sec.items(), key=lambda x: -x[1])[:4]
+    ]
+    top_focus_drivers = [
+        {
+            "name": name,
+            "seconds": sec,
+            "pct": round((sec / max(1, this_focus)) * 100),
+        }
+        for name, sec in sorted(focus_driver_sec.items(), key=lambda x: -x[1])[:4]
+    ]
+
+    focus_ratio_pct = round((this_focus / max(1, this_focus + this_drift)) * 100) if (this_focus + this_drift) > 0 else 0
+
+    observations: List[str] = []
+    if focus_delta_pct is not None:
+        if focus_delta_pct >= 8:
+            observations.append(f"📈 Son 7 günde odağın önceki haftaya göre %{focus_delta_pct} arttı ({_fmt_dur_tr(this_focus)}).")
+        elif focus_delta_pct <= -8:
+            observations.append(f"📉 Odağın önceki haftaya göre %{abs(focus_delta_pct)} düştü ({_fmt_dur_tr(this_focus)} vs {_fmt_dur_tr(prev_focus)}).")
+        else:
+            observations.append(f"⚖️ Son 7 günde odağın geçen haftayla istikrarlı gidiyor ({_fmt_dur_tr(this_focus)}).")
+    if best_start_hr >= 0 and best_win_sec >= 600:
+        observations.append(f"⚡ En verimli biyolojik saat aralığın: {peak_window} ({_fmt_dur_tr(best_win_sec)} odak).")
+    if top_distractors:
+        top_d = top_distractors[0]
+        observations.append(f"🧲 En büyük dikkat hırsızın: {top_d['name']} ({_fmt_dur_tr(top_d['seconds'])} · sapmaların %{top_d['pct']}'i).")
+
+    return {
+        "end_day": end_dt.isoformat(),
+        "start_day": (end_dt - _td(days=6)).isoformat(),
+        "this_week": {
+            "focus_seconds": this_focus,
+            "learning_seconds": this_learning,
+            "drift_seconds": this_drift,
+            "total_active_seconds": this_active,
+            "focus_ratio_pct": focus_ratio_pct,
+            "daily": this_daily,
+        },
+        "prev_week": {
+            "focus_seconds": prev_focus,
+            "drift_seconds": prev_drift,
+            "total_active_seconds": prev_active,
+        },
+        "focus_delta_pct": focus_delta_pct,
+        "drift_delta_pct": drift_delta_pct,
+        "peak_window": peak_window,
+        "peak_window_seconds": best_win_sec,
+        "hourly_focus": hourly_focus,
+        "top_distractors": top_distractors,
+        "top_focus_drivers": top_focus_drivers,
+        "observations": observations,
+    }
+
+
+# ---------- #8: Unified "Lucid AI'a Sor" Chatbot (Second Brain + Insights + Timeline) ----------
+def chat_with_lucid_data(
+    question: str,
+    history: Optional[List[Dict[str, str]]] = None,
+    scope: str = "all",
+    cluster_id: str = "",
+) -> Dict[str, Any]:
+    from datetime import date as _date
+
+    q = str(question or "").strip()
+    if not q:
+        return {"ok": False, "error": "Lütfen bir soru yaz."}
+
+    settings = db.get_all_settings()
+    user_name = (settings.get("user_name") or "").strip()
+    today_str = _date.today().isoformat()
+
+    # 1. Gather & score Knowledge Dots (Second Brain)
+    graph = db.get_graph_data()
+    all_dots = graph.get("nodes") or []
+    q_tokens = {
+        w for w in re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{3,}", q.lower())
+        if w not in {"neler", "nedir", "nasıl", "hangi", "kadar", "geçen", "bugün", "hafta", "için", "daha", "hakkında", "vakit", "süre"}
+    }
+
+    scored_dots: List[Tuple[int, Dict[str, Any]]] = []
+    for d in all_dots:
+        if cluster_id and d.get("cluster_id") != cluster_id:
+            continue
+        hay = (
+            f"{d.get('title', '')} {' '.join(d.get('tags') or [])} "
+            f"{d.get('cluster_label', '')} {d.get('summary', '')} {d.get('recall_note', '')} "
+            + " ".join((lg.get("title") or "") for lg in (d.get("logs") or [])[:5])
+        ).lower()
+        sc = sum(12 for tok in q_tokens if tok in hay)
+        if any(tok in (d.get("title") or "").lower() for tok in q_tokens):
+            sc += 18
+        if cluster_id and d.get("cluster_id") == cluster_id:
+            sc += 10
+        # Slight tiebreaker by total time spent & recency
+        sc += min(6, int((d.get("total_seconds") or 0) // 600))
+        scored_dots.append((sc, d))
+
+    scored_dots.sort(key=lambda x: (-x[0], -(x[1].get("total_seconds") or 0)))
+    top_dots = [d for _, d in scored_dots[:18]]
+    dots_by_id = {int(d["id"]): d for d in all_dots}
+
+    dot_lines: List[str] = []
+    for d in top_dots:
+        dur_m = max(1, round((d.get("total_seconds") or 0) / 60))
+        tags_s = ", ".join(f"#{t}" for t in (d.get("tags") or [])[:4])
+        clean_sum = re.sub(r"\s+", " ", (d.get("summary") or d.get("recall_note") or "")).strip()[:220]
+        days_s = ", ".join(grp["day"] for grp in (d.get("day_breakdown") or [])[:4]) or (d.get("day") or "")
+        dot_lines.append(
+            f"[DOT#{d['id']}] ({d.get('cluster_label', '')} | {days_s} | {dur_m}dk) {d['title']} {tags_s} — {clean_sum}"
+        )
+
+    # 2. Gather Weekly Trends & Last 10 Days Activity Summary
+    trends = analyze_weekly_trends(today_str)
+    tw = trends["this_week"]
+    avail_days = db.get_available_days()[:10]
+    day_lines: List[str] = []
+    for d_str in avail_days:
+        dd = analyze_day(d_str)
+        sm = dd.get("summary") or {}
+        top_apps = ", ".join(
+            f"{a['name']} ({_fmt_dur_tr(a['seconds'])})"
+            for a in (dd.get("apps_breakdown") or [])[:4]
+        )
+        story = dd.get("day_story") or {}
+        headline = (story.get("headline") or "").strip()
+        narrative = (story.get("narrative") or "").strip()[:180]
+        day_lines.append(
+            f"- {d_str}: Odak {_fmt_dur_tr(sm.get('focus_seconds', 0))}, Sapma {_fmt_dur_tr(sm.get('drift_seconds', 0))}, "
+            f"Aktif {_fmt_dur_tr(sm.get('total_active_seconds', 0))} | Top: {top_apps}"
+            + (f" | Özet: {headline} — {narrative}" if headline else "")
+        )
+
+    # 3. Today's Focus Plan, Tasks & Parking Lot
+    today_plan = db.get_daily_plan(today_str)
+    today_tasks = db.list_tasks(today_str)
+    parked = [p for p in db.list_parking_items(today_str) if not p.get("done")]
+    tasks_txt = ", ".join(
+        f"{'✓' if t.get('completed') else '○'} {t['title']} ({t.get('target_minutes', 0)}dk)"
+        for t in today_tasks[:8]
+    ) or "Görev eklenmedi"
+    parked_txt = ", ".join(p["text"][:60] for p in parked[:6]) or "Boş"
+
+    trends_txt = (
+        f"Son 7 Gün Toplam Odak: {_fmt_dur_tr(tw['focus_seconds'])} (Önceki hafta: {_fmt_dur_tr(trends['prev_week']['focus_seconds'])}, "
+        f"Değişim: {trends['focus_delta_pct'] if trends['focus_delta_pct'] is not None else '?'}%)\n"
+        f"Son 7 Gün Sapma: {_fmt_dur_tr(tw['drift_seconds'])} | Odak Oranı: %{tw['focus_ratio_pct']}\n"
+        f"En Verimli Saat Aralığı: {trends['peak_window']}\n"
+        f"En Büyük Dikkat Dağıtıcılar: " + (", ".join(f"{x['name']} ({_fmt_dur_tr(x['seconds'])})" for x in trends["top_distractors"]) or "Yok") + "\n"
+        f"En Çok Odaklanılanlar: " + (", ".join(f"{x['name']} ({_fmt_dur_tr(x['seconds'])})" for x in trends["top_focus_drivers"]) or "Yok")
+    )
+
+    conv_lines: List[str] = []
+    for turn in (history or [])[-6:]:
+        role = "Kullanıcı" if turn.get("role") == "user" else "Lucid AI"
+        txt = str(turn.get("content") or "").strip()[:360]
+        if txt:
+            conv_lines.append(f"{role}: {txt}")
+
+    name_hint = f"Kullanıcının adı {user_name}. " if user_name else ""
+    scope_hint = (
+        f"Kullanıcı şu an özellikle '{cluster_id}' kümesini/İkinci Beyin grafiğini inceliyor. "
+        if cluster_id
+        else ("Kullanıcı İkinci Beyin (Dot Graph) sekmesinden soruyor. " if scope == "graph" else "")
+    )
+
+    prompt = (
+        f"Sen **Lucid AI** — kullanıcının kişisel verimlilik, zaman çizelgesi ve İkinci Beyin (Second Brain) asistanısın.\n"
+        f"{name_hint}{scope_hint}Bugünün tarihi: {today_str}.\n"
+        "KURALLAR:\n"
+        "1. Yalnızca aşağıda verilen GERÇEK yerel verilere dayanarak somut, net ve samimi Türkçe cevap ver (asla veri uydurma).\n"
+        "2. Süreleri, tarihleri ve uygulama/video adlarını açıkça belirt; maddeli ve hızlı okunur yaz.\n"
+        "3. İkinci Beyin'den bir kavramdan/videodan bahsederken o satırın başındaki `[DOT#ID]` etiketini metin içinde aynen kullan (ör. `[DOT#12]`) ki arayüz tıklanabilir karta çevirebilsin!\n"
+        "4. Cevabın kısa, vurucu ve aksiyon alınabilir olsun (en fazla ~180 kelime).\n\n"
+        "=== HAFTALIK TREND & İÇGÖRÜLER ===\n"
+        + trends_txt
+        + f"\n\n=== BUGÜNKÜ PLAN ({today_str}) ===\n"
+        + f"Günlük Hedef: {today_plan.get('target_minutes', 240)} dk | Görevler: {tasks_txt} | Park Edilenler: {parked_txt}\n\n"
+        + "=== SON 10 GÜN ZAMAN ÇİZELGESİ ===\n"
+        + ("\n".join(day_lines) if day_lines else "(Henüz günlük veri yok)")
+        + "\n\n=== İKİNCİ BEYİN KAVRAMLARI (DOT GRAPH — TOPLAM " + str(len(all_dots)) + " DOT) ===\n"
+        + ("\n".join(dot_lines) if dot_lines else "(Henüz Dot yok)")
+        + ("\n\n=== ÖNCEKİ SOHBET ===\n" + "\n".join(conv_lines) if conv_lines else "")
+        + f"\n\nKULLANICI SORUSU: {q}\n\nCevabın:"
+    )
+
+    res = _call_llm(prompt, expect_json=False, timeout=55)
+    if res.get("ok"):
+        raw_ans = (res.get("text") or "").strip()
+        cited_ids: List[int] = []
+        seen_c = set()
+        for m in re.finditer(r"\[DOT#(\d+)\]", raw_ans):
+            did = int(m.group(1))
+            if did in dots_by_id and did not in seen_c:
+                seen_c.add(did)
+                cited_ids.append(did)
+        # Replace [DOT#12] cleanly with bold title in prose while returning structured clickable pills
+        clean_ans = re.sub(
+            r"\[DOT#(\d+)\]",
+            lambda m: f"**{dots_by_id[int(m.group(1))]['title']}**" if int(m.group(1)) in dots_by_id else "",
+            raw_ans,
+        )
+        # Also catch direct title mentions if AI forgot [DOT#id]
+        if not cited_ids:
+            low_ans = clean_ans.lower()
+            for d in top_dots[:8]:
+                if len(d["title"]) >= 6 and d["title"].lower() in low_ans and int(d["id"]) not in seen_c:
+                    seen_c.add(int(d["id"]))
+                    cited_ids.append(int(d["id"]))
+
+        cited_dots = [
+            {
+                "id": did,
+                "title": dots_by_id[did]["title"],
+                "cluster_color": dots_by_id[did].get("cluster_color") or "#0a84ff",
+                "cluster_label": dots_by_id[did].get("cluster_label") or "",
+            }
+            for did in cited_ids[:8]
+        ]
+        return {
+            "ok": True,
+            "answer": clean_ans,
+            "cited_dots": cited_dots,
+            "model": res.get("model", ""),
+        }
+
+    # Graceful offline / no-AI-key local smart search fallback
+    matched_dots = [d for sc, d in scored_dots if sc >= 12][:5] or top_dots[:4]
+    parts = ["AI bağlantısı şu an kapalı/meşgul olduğu için yerel verilerinden hızlı özet çıkardım:\n"]
+    parts.append(f"• **Son 7 gün odak:** {_fmt_dur_tr(tw['focus_seconds'])} · **En verimli saat:** {trends['peak_window']}")
+    if trends["top_distractors"]:
+        parts.append(
+            "• **En çok dikkat dağıtan:** "
+            + ", ".join(f"{x['name']} ({_fmt_dur_tr(x['seconds'])})" for x in trends["top_distractors"][:3])
+        )
+    if matched_dots:
+        parts.append("\n**İlgili İkinci Beyin kavramların:**")
+        for d in matched_dots:
+            parts.append(f"- **{d['title']}** ({d.get('last_day') or d.get('day')}, {max(1, round((d.get('total_seconds') or 0)/60))} dk)")
+    return {
+        "ok": True,
+        "answer": "\n".join(parts),
+        "cited_dots": [
+            {
+                "id": int(d["id"]),
+                "title": d["title"],
+                "cluster_color": d.get("cluster_color") or "#0a84ff",
+                "cluster_label": d.get("cluster_label") or "",
+            }
+            for d in matched_dots
+        ],
+        "model": "local-fallback",
+    }

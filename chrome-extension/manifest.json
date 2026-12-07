@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lucid Local Bridge & Focus Shield",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Connects Chrome tabs to local Lucid (127.0.0.1:4789) for exact focus tracking & Focus Shield blocking until your daily bottle is full.",
   "permissions": ["tabs", "alarms"],
   "host_permissions": ["http://127.0.0.1:4789/*"],

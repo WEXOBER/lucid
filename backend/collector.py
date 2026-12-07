@@ -3,8 +3,8 @@ import subprocess
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse, parse_qs
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse, parse_qs, quote
 
 from . import db
 
@@ -42,6 +42,18 @@ def _run_osascript(script: str, timeout: float = 2.0) -> Tuple[bool, str, str]:
         return False, "", "osascript timeout"
     except Exception as exc:
         return False, "", str(exc)
+
+
+def list_running_gui_apps() -> List[str]:
+    ok, out, _ = _run_osascript(
+        'tell application "System Events" to get name of every application process whose background only is false',
+        timeout=2.0,
+    )
+    if not ok or not out:
+        return []
+    skip = {"Lucid", "Finder", "System Settings", "System Preferences", "Terminal", "loginwindow"}
+    apps = [a.strip() for a in out.split(",") if a.strip() and a.strip() not in skip]
+    return sorted(set(apps), key=lambda x: x.lower())
 
 
 def get_idle_seconds() -> int:
@@ -262,7 +274,13 @@ class PassiveCollector:
             "polls_count": 0,
             "extension_connected": False,
             "bg_call_app": "",
+            "last_blocked_app": "",
         }
+        self._shield_state_fn: Optional[Callable[[], Dict[str, Any]]] = None
+        self._last_app_gate_ts: Dict[str, float] = {}
+
+    def set_shield_state_fn(self, fn: Callable[[], Dict[str, Any]]) -> None:
+        self._shield_state_fn = fn
 
     def receive_browser_heartbeat(self, payload: Dict[str, Any]) -> None:
         with self._lock:
@@ -329,10 +347,90 @@ class PassiveCollector:
                     self.status["permission_issue"] = True
                     self.status["permission_message"] = str(exc)
 
-            self._stop_event.wait(timeout=float(interval))
+            self._sleep_with_app_shield(float(interval), settings)
 
         with self._lock:
             self.status["running"] = False
+
+    def _sleep_with_app_shield(self, total_sec: float, settings: Dict[str, Any]) -> None:
+        # While waiting between normal 5s activity polls, run a fast 1.5s check for blocked desktop apps!
+        deadline = time.time() + total_sec
+        while not self._stop_event.is_set():
+            rem = deadline - time.time()
+            if rem <= 0:
+                break
+            step = min(1.5, rem)
+            if self._stop_event.wait(timeout=step):
+                break
+            if deadline - time.time() > 0.35:
+                try:
+                    self._check_and_block_frontmost_app(settings)
+                except Exception:
+                    pass
+
+    def _check_and_block_frontmost_app(self, settings: Dict[str, Any], known_app: str = "") -> bool:
+        if not self._shield_state_fn:
+            return False
+        if not settings.get("shield_app_blocker_enabled", True):
+            return False
+        blocked_apps = [str(a).strip() for a in (settings.get("shield_blocked_apps") or []) if str(a).strip()]
+        if not blocked_apps:
+            return False
+
+        sh = self._shield_state_fn()
+        if not sh or not sh.get("active"):
+            return False
+
+        app_name = known_app
+        if not app_name:
+            app_name, _, err = get_frontmost_app_and_window()
+            if err or not app_name:
+                return False
+
+        low_app = app_name.strip().lower()
+        safe_core = {
+            "lucid", "finder", "google chrome", "safari", "arc", "brave browser",
+            "system settings", "system preferences", "terminal", "iterm2", "loginwindow",
+            "cursor", "code", "antigravity", "activity monitor",
+        }
+        if low_app in safe_core:
+            return False
+
+        matched_entry = ""
+        for entry in blocked_apps:
+            low_e = entry.lower()
+            if low_app == low_e or low_e in low_app or (len(low_app) >= 4 and low_app in low_e):
+                matched_entry = entry
+                break
+        if not matched_entry:
+            return False
+
+        # Check temporary 3-min reflection pass for app:<name>
+        passes = sh.get("active_passes") or {}
+        if f"app:{low_app}" in passes or f"app:{matched_entry.lower()}" in passes:
+            return False
+
+        # Block! Gently hide the distracting app (zero data loss) and surface Lucid's reflection gate
+        safe_as_name = app_name.replace('"', '\\"')
+        _run_osascript(f'tell application "System Events" to set visible of process "{safe_as_name}" to false', timeout=1.5)
+
+        now_ts = time.time()
+        last_gate = self._last_app_gate_ts.get(low_app, 0.0)
+        if now_ts - last_gate >= 12.0:
+            self._last_app_gate_ts[low_app] = now_ts
+            reason = sh.get("block_reason") or "focus"
+            gate_url = (
+                f"http://127.0.0.1:4789/blocked.html"
+                f"?domain={quote('app:' + app_name)}&target={quote('app://' + app_name)}&reason={quote(reason)}"
+            )
+            try:
+                subprocess.Popen(["open", gate_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+
+        with self._lock:
+            self.status["last_blocked_app"] = app_name
+        return True
 
     def _poll_once(self, settings: Dict[str, Any], interval: int) -> None:
         now = datetime.now()
@@ -354,6 +452,12 @@ class PassiveCollector:
                     "Sistem Ayarları → Gizlilik ve Güvenlik → Otomasyon altından Terminal/Python erişimine izin verin."
                 )
             return
+
+        # Enforce Desktop App Focus Shield immediately if frontmost app is blocked!
+        try:
+            self._check_and_block_frontmost_app(settings, known_app=app_name)
+        except Exception:
+            pass
 
         # If FaceTime/Zoom is itself frontmost, don't duplicate it as bg_call_app
         if bg_call_app and app_name.lower() == bg_call_app.lower():

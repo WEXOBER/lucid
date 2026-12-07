@@ -1,10 +1,12 @@
 const BASE_URL = "http://127.0.0.1:4789";
 const HEARTBEAT_URL = `${BASE_URL}/api/browser-heartbeat`;
-const EXT_VERSION = "2.0.0";
+const EXT_VERSION = "2.1.0";
 
 let cachedShield = {
   active: false,
   enabled: true,
+  smart_yt_study: true,
+  is_bedtime: false,
   goal_reached: false,
   blocked_domains: [],
   active_passes: {},
@@ -61,16 +63,47 @@ async function refreshShieldNow() {
   }
 }
 
+async function checkSmartYouTubeAllowed(url, title) {
+  try {
+    const res = await fetch(`${BASE_URL}/api/shield/check-url`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: url || "", title: title || "" }),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data && data.allow);
+  } catch {
+    return false;
+  }
+}
+
 async function enforceTab(tab, verifyLive = false) {
   if (!tab || !tab.id || !tab.url) return;
   let matchedDom = getBlockedMatch(tab.url, cachedShield);
   if (!matchedDom) return;
 
-  // Verify live (<3ms localhost) so fresh 1/5/10 min passes or just-completed bottles NEVER get falsely bounced!
+  // Verify live (<3ms localhost) so fresh passes or just-completed bottles NEVER get falsely bounced!
   if (verifyLive) {
     await refreshShieldNow();
     matchedDom = getBlockedMatch(tab.url, cachedShield);
     if (!matchedDom) return;
+  }
+
+  // Smart Educational YouTube Study Exception (only during daytime focus, NEVER for Shorts/Homepage/Bedtime!)
+  if (
+    matchedDom === "youtube.com" &&
+    cachedShield.smart_yt_study &&
+    !cachedShield.is_bedtime
+  ) {
+    const lowUrl = String(tab.url || "").toLowerCase();
+    if (
+      (lowUrl.includes("youtube.com/watch") || lowUrl.includes("youtu.be/")) &&
+      !lowUrl.includes("/shorts/")
+    ) {
+      const allowed = await checkSmartYouTubeAllowed(tab.url, tab.title || "");
+      if (allowed) return;
+    }
   }
 
   // Debounce double-redirects within 1200ms for the same tab
@@ -133,10 +166,10 @@ async function sendHeartbeat() {
   }
 }
 
-// Instant zero-latency redirect on navigation & tab switch (with <3ms live pass verification)
+// Instant zero-latency redirect on navigation, YouTube title load & tab switch
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (info.url) {
-    enforceTab({ id: tabId, url: info.url }, true);
+  if (info.url || info.title) {
+    enforceTab({ id: tabId, url: info.url || tab?.url || "", title: info.title || tab?.title || "" }, true);
   }
   if (info.url || info.title || info.audible !== undefined || info.status === "complete") {
     sendHeartbeat();

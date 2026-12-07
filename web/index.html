@@ -41,6 +41,7 @@
           <button class="icon-btn" id="nextDayBtn" title="Sonraki gün">›</button>
         </div>
 
+        <button class="btn btn-sm btn-primary-outline" id="openChatBtn" title="Lucid AI — Zaman çizelgen, içgörülerin ve İkinci Beyninle sohbet et">✨ AI'a Sor</button>
         <button class="btn btn-sm btn-ghost" id="topSyncHistoryBtn" title="Chrome &amp; macOS geçmişini çek">↻ Geçmiş</button>
 
         <button class="collector-pill" id="collectorPill" title="Takipçiyi duraklat / devam ettir">
@@ -211,6 +212,37 @@
           </div>
         </div>
 
+        <!-- 3.5. Weekly Trends & Deep Insights Card (#7) -->
+        <div class="card weekly-trends-card" id="weeklyTrendsCard">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <h2>📊 Haftalık Trend &amp; İçgörüler</h2>
+              <p class="muted small" id="wtSubtitle">Son 7 günün önceki haftayla karşılaştırması, en verimli saat aralığın ve dikkat analizleri</p>
+            </div>
+            <button class="btn btn-sm btn-primary-outline" id="askTrendsAiBtn">✨ Verilerime Sor</button>
+          </div>
+          <div class="wt-metrics-grid" id="wtMetricsGrid"></div>
+          <div class="wt-bottom-grid">
+            <div class="wt-spark-wrap">
+              <div class="card-label" style="margin-bottom:8px;">7 Günlük Odak vs Sapma Ritmi</div>
+              <div class="wt-spark-bars" id="wtSparkBars"></div>
+            </div>
+            <div class="wt-lists-wrap">
+              <div class="wt-obs-list" id="wtObsList"></div>
+              <div class="wt-split-lists">
+                <div>
+                  <div class="card-label" style="margin-bottom:6px;color:#86efac;">🎯 En Çok Odaklanılan</div>
+                  <div id="wtFocusDrivers" class="wt-mini-bars"></div>
+                </div>
+                <div>
+                  <div class="card-label" style="margin-bottom:6px;color:#fca5a5;">🧲 En Büyük 3 Dikkat Hırsızı</div>
+                  <div id="wtTopDistractors" class="wt-mini-bars"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- 4. Quiet Footer: Daily Intention + Compact Insights / Optional AI -->
         <div class="card intention-bar">
           <span class="intention-tag">Bugünün Niyeti</span>
@@ -244,6 +276,18 @@
 
       <!-- VIEW 2: DAILY FOCUS BOTTLE, PLAN & TO-DO LIST -->
       <section id="view-plan" class="view">
+        <!-- 7-Day Mini Glass Bottles & Streak Ribbon -->
+        <div class="card bottle-history-card" id="bottleHistoryCard">
+          <div class="bh-left">
+            <div class="bh-streak-pill" id="bhStreakPill">🔥 0 Günlük Seri</div>
+            <div class="bh-stats">
+              <strong id="bhWeekTotal">Son 7 Gün: 0 dk</strong>
+              <span class="muted small" id="bhGoalsHit">0/7 gün şişe %100 doldu · Güne geçmek için şişeye tıkla</span>
+            </div>
+          </div>
+          <div class="bh-bottles-row" id="bhBottlesRow"></div>
+        </div>
+
         <div class="plan-workspace" id="planWorkspace">
           <!-- Dynamic Curved Glass Pipes connecting each Task Tube directly into the Focus Bottle neck! -->
           <svg id="planPipesSvg" class="plan-pipes-svg" aria-hidden="true"></svg>
@@ -459,7 +503,30 @@
               <div id="planTasksList" class="plan-tasks-list"></div>
             </div>
 
-            <!-- 3. LIVE FOCUS SHIELD (Distraction Website Blocker) -->
+            <!-- 3. DISTRACTION PARKING LOT ("Sonraya Park Ettiklerin") -->
+            <div class="card parking-lot-card" id="parkingLotCard">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div>
+                  <h2>📌 Sonraya Park Ettiklerin</h2>
+                  <p class="muted small" id="parkingLotSubtitle">
+                    Çalışırken aklına takılanları buraya park et — şişen dolunca dağılmadan tek tek bak.
+                  </p>
+                </div>
+                <span class="mini-pill" id="parkingCountPill">0 fikir</span>
+              </div>
+              <form id="addParkingForm" class="shield-add-row" style="margin-bottom:10px;">
+                <input
+                  type="text"
+                  id="newParkingInput"
+                  class="input"
+                  placeholder="Aklına bir şey mi geldi? Şimdi bakma, buraya park et (Enter)..."
+                />
+                <button type="submit" class="btn btn-sm btn-emerald">📌 Park Et</button>
+              </form>
+              <div id="parkingLotList" class="parking-lot-list"></div>
+            </div>
+
+            <!-- 4. LIVE FOCUS SHIELD (Distraction Website Blocker) -->
             <div class="card shield-card" id="shieldCard">
               <div class="card-header" style="margin-bottom:10px;">
                 <div>
@@ -468,7 +535,7 @@
                     <span class="mini-pill" id="shieldLiveStatePill">Kontrol ediliyor...</span>
                   </div>
                   <p class="muted small" style="margin-top:3px;">
-                    Günlük odak şişen %100 dolana kadar aşağıdaki sitelere girmeni engeller; acil durumlarda 1 / 5 / 10 dk geçiş izni verir.
+                    Şişen %100 dolana kadar aşağıdaki siteleri kilitler; yine de girmek için 100 kelimelik bilinçli yansıtma (3 dk) veya Sonraya Park Et sunar.
                   </p>
                 </div>
                 <label class="apple-switch" title="Odak Kalkanını Aç / Kapat">
@@ -487,6 +554,20 @@
                     🌙 Uyku Önizle ↗
                   </a>
                 </div>
+              </div>
+
+              <!-- Smart Educational YouTube Study Exception -->
+              <div class="shield-smart-yt-row">
+                <div style="min-width:0;">
+                  <div style="font-size:13.5px;font-weight:600;color:#bae6fd;">🎓 Akıllı YouTube Ders İstisnası</div>
+                  <div class="muted small" style="margin-top:2px;">
+                    YouTube ana sayfa, Shorts ve eğlence videoları kilitli kalır; ama <strong>görevlerinle ilgili ders/eğitim videolarına</strong> otomatik izin verir.
+                  </div>
+                </div>
+                <label class="apple-switch" title="Akıllı YouTube Ders İstisnasını Aç / Kapat">
+                  <input type="checkbox" id="shieldSmartYtToggle" checked />
+                  <span class="apple-slider"></span>
+                </label>
               </div>
 
               <!-- Bedtime Auto-Lock Row (22:00 -> 06:00) -->
@@ -515,6 +596,7 @@
               </div>
 
               <div class="shield-domains-wrap">
+                <div class="card-label" style="margin-bottom:2px;">🌐 Engelli Web Siteleri (Chrome)</div>
                 <div class="shield-chips" id="shieldDomainChips"></div>
                 <form id="addShieldDomainForm" class="shield-add-row">
                   <input
@@ -525,6 +607,36 @@
                   />
                   <button type="submit" class="btn btn-sm btn-primary-outline">+ Site Ekle</button>
                 </form>
+              </div>
+
+              <!-- #11: Mac Desktop App Blocker -->
+              <div class="shield-apps-wrap" id="shieldAppsWrap">
+                <div class="shield-apps-head">
+                  <div style="min-width:0;">
+                    <div style="font-size:13.5px;font-weight:600;color:#e9d5ff;">💻 Mac Uygulama Kalkanı (WhatsApp, Oyunlar vb.)</div>
+                    <div class="muted small" style="margin-top:2px;">
+                      Şişen dolana kadar aşağıdaki masaüstü uygulamalarını açtığında otomatik gizler ve yansıtma ekranını açar.
+                    </div>
+                  </div>
+                  <label class="apple-switch" title="Masaüstü Uygulama Engelleyiciyi Aç / Kapat">
+                    <input type="checkbox" id="shieldAppBlockerToggle" checked />
+                    <span class="apple-slider"></span>
+                  </label>
+                </div>
+                <div class="shield-chips" id="shieldAppChips"></div>
+                <form id="addShieldAppForm" class="shield-add-row">
+                  <input
+                    type="text"
+                    id="newShieldAppInput"
+                    class="input"
+                    placeholder="Uygulama adı ekle (ör. WhatsApp, Steam, Discord, Minecraft)..."
+                  />
+                  <button type="submit" class="btn btn-sm btn-primary-outline">+ Uygulama Ekle</button>
+                </form>
+                <div class="shield-running-apps-row" id="shieldRunningAppsRow">
+                  <button type="button" class="btn btn-sm btn-ghost" id="loadRunningAppsBtn">🔍 Açık Uygulamaları Göster</button>
+                  <div class="shield-chips" id="shieldRunningAppSuggestions"></div>
+                </div>
               </div>
 
               <div id="shieldActivePassesWrap" class="shield-passes-wrap hidden">
@@ -552,11 +664,30 @@
                   <span class="status-dot" id="graphSyncDot"></span>
                   <span id="graphSyncText">Otomatik senkron...</span>
                 </button>
+                <button class="btn btn-sm btn-primary-outline" id="askBrainBtn" title="İkinci Beynine ve kayıtlı kavramlarına soru sor">✨ Beynime Sor</button>
                 <button class="btn btn-sm btn-ghost" id="toggleGraphPhysicsBtn" title="Obsidian tarzı fizik, çekim gücü ve küme ayarları">⚙ Fizik</button>
                 <button class="btn btn-sm btn-ghost" id="resetGraphBtn" title="Tüm düğümleri ekrana sığdır">Sığdır</button>
                 <a class="btn btn-sm btn-ghost" href="/api/export/markdown" download>Markdown</a>
               </div>
             </div>
+            <div id="graphDayBar" class="graph-day-bar">
+              <div class="graph-day-presets" id="graphDayPresets">
+                <button type="button" class="pill active" data-gday="all">Tüm Günler</button>
+                <button type="button" class="pill" data-gday="today">Bugün</button>
+                <button type="button" class="pill" data-gday="3d">Son 3 Gün</button>
+                <button type="button" class="pill" data-gday="7d">Son 7 Gün</button>
+                <button type="button" class="pill" data-gday="14d">Son 14 Gün</button>
+              </div>
+              <div class="graph-day-picker-wrap">
+                <button type="button" class="icon-btn graph-day-step" id="graphPrevDayBtn" title="Önceki gün">‹</button>
+                <select id="graphDaySelect" class="day-select graph-day-select" aria-label="Güne göre filtrele">
+                  <option value="all">📅 Belirli gün seç...</option>
+                </select>
+                <button type="button" class="icon-btn graph-day-step" id="graphNextDayBtn" title="Sonraki gün">›</button>
+                <span class="muted small" id="graphDayCountLabel"></span>
+              </div>
+            </div>
+            <div id="graphClusterBar" class="graph-cluster-bar"></div>
             <div id="graphTagBar" class="tag-filter-bar"></div>
             <div class="canvas-wrap" id="canvasWrap">
               <canvas id="dotGraphCanvas"></canvas>
@@ -839,6 +970,47 @@
       </form>
     </div>
   </div>
+
+  <!-- #8: Unified Lucid AI Assistant Slide-Over Drawer (Second Brain + Insights + Timeline) -->
+  <aside id="lucidChatDrawer" class="chat-drawer hidden" aria-label="Lucid AI Sohbet">
+    <div class="chat-drawer-head">
+      <div>
+        <div class="chat-drawer-title">✨ Lucid AI Asistan</div>
+        <div class="muted small" id="chatContextSubtitle">Zaman çizelgen, haftalık içgörülerin ve İkinci Beynin tek yerde</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" class="btn btn-sm btn-ghost" id="clearChatBtn" title="Sohbeti temizle">Temizle</button>
+        <button type="button" class="icon-btn" id="closeChatBtn" title="Kapat">✕</button>
+      </div>
+    </div>
+
+    <div class="chat-suggestions" id="chatSuggestions">
+      <button type="button" class="chat-chip" data-q="Bu hafta en çok ne zaman ve nerede dikkatim dağıldı?">🧲 Bu hafta ne dağıttı?</button>
+      <button type="button" class="chat-chip" data-q="Son 7 günde en verimli çalıştığım konular ve saatler neler?">⚡ En verimli saatlerim?</button>
+      <button type="button" class="chat-chip" data-q="Lineer Cebir veya derslerle ilgili son günlerde hangi kavramları çalıştım?">📐 Ders özetim</button>
+      <button type="button" class="chat-chip" data-q="İkinci Beynimdeki en yoğun bilgi kümeleri neler ve aralarındaki bağlantılar ne?">🧠 Beynimin haritası</button>
+      <button type="button" class="chat-chip" data-q="Bugünkü odak şişemi doldurmak için şu an neye öncelik vermeliyim?">💧 Bugün ne yapmalıyım?</button>
+    </div>
+
+    <div class="chat-messages" id="chatMessages">
+      <div class="chat-msg assistant">
+        <div class="chat-bubble">
+          Merhaba! Tüm zaman çizelgeni, haftalık trendlerini, görevlerini ve İkinci Beynindeki kavramları biliyorum. İstediğin veriyi sorabilirsin — ilgili Dot'ları doğrudan tıklanabilir kart olarak getireceğim.
+        </div>
+      </div>
+    </div>
+
+    <form id="lucidChatForm" class="chat-input-bar">
+      <input
+        type="text"
+        id="lucidChatInput"
+        class="input"
+        placeholder="Örn: Geçen hafta YouTube'da ne kadar vakit geçirdim? / Lineer Cebir notlarım..."
+        autocomplete="off"
+      />
+      <button type="submit" class="btn btn-sm btn-primary" id="lucidChatSendBtn">Gönder</button>
+    </form>
+  </aside>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden"></div>

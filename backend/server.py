@@ -9,7 +9,7 @@ import time
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import analyzer, db, demo_data, importer
@@ -159,6 +159,40 @@ class GraphAutoBuilder:
             total_days=total_days,
             message=f"Otomatik güncel ({done_cnt}/{total_days} gün)",
         )
+
+        # #6: Quietly auto-generate AI Daily Summaries & Topic Blocks for recent days without one
+        self._auto_generate_daily_stories(ordered_days[-7:])
+
+    def _auto_generate_daily_stories(self, recent_days: list) -> None:
+        today_str = date.today().isoformat()
+        now_dt = datetime.now()
+        for d in reversed(recent_days):
+            if self._stop_event.is_set():
+                return
+            if db.get_day_event_count(d) < 8:
+                continue
+            existing = db.get_ai_story(d)
+            has_story = bool((existing.get("narrative") or "").strip())
+            if has_story:
+                if d != today_str:
+                    continue
+                # Refresh today's auto-summary at most every 90 minutes
+                upd = existing.get("updated_at") or ""
+                try:
+                    if upd and (now_dt - datetime.fromisoformat(upd)).total_seconds() < 5400:
+                        continue
+                except Exception:
+                    continue
+            try:
+                res = analyzer.run_ai_topic_naming(d)
+                if not res.get("ok"):
+                    err_s = str(res.get("error") or "")
+                    if "429" in err_s or "rate" in err_s.lower():
+                        return
+            except Exception:
+                pass
+            if self._stop_event.wait(4.5):
+                return
 
     def _loop(self) -> None:
         # Short initial delay so startup completes cleanly
@@ -384,11 +418,139 @@ def _is_in_bedtime_window(now_dt: datetime, start_hhmm: str = "22:00", end_hhmm:
     return False
 
 
+_YT_EDU_KEYWORDS = (
+    "linear algebra", "lineer cebir", "linear map", "linear transformation", "linear independence",
+    "matrix", "matris", "eigenvalue", "eigenvector", "vector space", "vektör", "calculus",
+    "integral", "derivative", "türev", "math", "matematik", "physics", "fizik", "chemistry",
+    "lecture", "tutorial", "course", "ders", "konu anlatımı", "soru çözümü", "exam", "vize", "final",
+    "programming", "python", "javascript", "typescript", "algorithm", "data structure", "coding",
+    "computer science", "machine learning", "deep learning", "neural network", "sqlite", "github",
+    "3blue1brown", "khan academy", "mit ", "stanford", "harvard", "cs50", "radboud", "sowiso",
+    "comprehensible input", "learn english", "ingilizce", "grammar", "ielts", "toefl", "vocabulary",
+    "explained", "proof", "theorem", "crash course", "how to build", "architecture", "system design",
+    "documentation", "react", "swift", "rust", "c++", "java ", "sql ", "docker", "linux",
+)
+
+_YT_ENTERTAINMENT_BLOCK_KEYWORDS = (
+    "shorts", "#shorts", "stream", "canlı yayın", "live stream", "drama", "reaction", "izliyor",
+    "ban talepleri", "vlog", "komik", "funny", "meme", "gameplay", "oyun", "official video",
+    "official live", "music video", "trailer", "teaser", "dizi", "sezon", "bölüm", "episode",
+    "studio tour", "room tour", "oda dekoru", "unboxing", "prank", "challenge", "tier list",
+    "gossip", "magazin", "highlights", "özet maç", "goal", "podcast clip", "standup",
+)
+
+
+def _is_educational_youtube(title: str, url: str, today_tasks: list) -> Tuple[bool, str]:
+    low_url = str(url or "").lower()
+    if "/shorts/" in low_url or "/feed/" in low_url or "/gaming" in low_url:
+        return (False, "shorts_or_feed")
+    if "youtube.com/watch" not in low_url and "youtu.be/" not in low_url:
+        return (False, "homepage")
+
+    clean_t = re.sub(r"^\(\d+\)\s*", "", str(title or "")).strip()
+    clean_t = re.sub(r"\s*[-–—]\s*YouTube\s*$", "", clean_t, flags=re.I).strip()
+    low_t = clean_t.lower()
+    if not low_t or low_t in ("youtube", "loading"):
+        # Title hasn't finished loading yet — let extension wait briefly
+        return (True, "loading")
+
+    if any(bad in low_t for bad in _YT_ENTERTAINMENT_BLOCK_KEYWORDS):
+        return (False, "entertainment")
+
+    # 1. Check direct match against ANY unfinished task's expanded bilingual keywords!
+    for t in today_tasks:
+        if t.get("completed"):
+            continue
+        words = set(re.findall(r"[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{4,}", (t.get("title") or "").lower())) - _TASK_STOPWORDS
+        expanded = _expand_task_keywords(words)
+        if any(kw in low_t for kw in expanded):
+            return (True, f"task:{t.get('title', '')[:32]}")
+
+    # 2. Check general educational / academic / coding / language keywords
+    if any(kw in low_t for kw in _YT_EDU_KEYWORDS):
+        return (True, "educational_video")
+
+    return (False, "non_educational")
+
+
+def _build_bottle_history(anchor_day_str: str) -> Dict[str, Any]:
+    from datetime import timedelta as td_cls
+
+    today_dt = date.today()
+    try:
+        anchor_dt = date.fromisoformat(anchor_day_str)
+    except Exception:
+        anchor_dt = today_dt
+    # Keep 7-day strip anchored to today unless user explicitly jumped >6 days back
+    end_dt = today_dt if (today_dt - anchor_dt).days < 7 and anchor_dt <= today_dt else anchor_dt
+    tr_days = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
+
+    days_list = []
+    week_focus_sec = 0
+    for offset in range(6, -1, -1):
+        d_obj = end_dt - td_cls(days=offset)
+        d_str = d_obj.isoformat()
+        plan = db.get_daily_plan(d_str)
+        target_sec = max(60, int(plan["target_minutes"]) * 60)
+        if d_str == today_dt.isoformat():
+            f_sec = _get_today_focus_seconds_fast()
+        else:
+            d_data = analyzer.analyze_day(d_str)
+            tracked = int((d_data.get("summary") or {}).get("focus_seconds") or 0)
+            manual = sum(int(t.get("manual_seconds") or 0) for t in db.list_tasks(d_str))
+            f_sec = tracked + manual
+        week_focus_sec += f_sec
+        fill_pct = min(100.0, round((f_sec / target_sec) * 100, 1))
+        days_list.append(
+            {
+                "day": d_str,
+                "weekday_short": tr_days[d_obj.weekday()],
+                "day_num": d_obj.day,
+                "is_today": d_obj == today_dt,
+                "focus_seconds": f_sec,
+                "target_minutes": int(plan["target_minutes"]),
+                "fill_pct": fill_pct,
+                "goal_reached": f_sec >= target_sec,
+            }
+        )
+
+    # Calculate active consecutive streak (checking up to 14 days back from today/yesterday)
+    streak = 0
+    for back in range(0, 14):
+        d_obj = today_dt - td_cls(days=back)
+        d_str = d_obj.isoformat()
+        plan = db.get_daily_plan(d_str)
+        target_sec = max(60, int(plan["target_minutes"]) * 60)
+        if back == 0:
+            f_sec = _get_today_focus_seconds_fast()
+            if f_sec >= target_sec:
+                streak += 1
+            else:
+                # Today isn't over yet — don't break streak if yesterday was filled!
+                continue
+        else:
+            d_data = analyzer.analyze_day(d_str)
+            tracked = int((d_data.get("summary") or {}).get("focus_seconds") or 0)
+            manual = sum(int(t.get("manual_seconds") or 0) for t in db.list_tasks(d_str))
+            if (tracked + manual) >= target_sec:
+                streak += 1
+            else:
+                break
+
+    return {
+        "days": days_list,
+        "streak_days": streak,
+        "week_focus_seconds": week_focus_sec,
+        "goals_hit_7d": sum(1 for x in days_list if x["goal_reached"]),
+    }
+
+
 def _get_shield_state(include_tasks: bool = False) -> Dict[str, Any]:
     now_dt = datetime.now()
     today_str = date.today().isoformat()
     settings = db.get_all_settings()
     enabled = bool(settings.get("shield_enabled", True))
+    smart_yt_study = bool(settings.get("shield_smart_yt_study", True))
     bedtime_enabled = bool(settings.get("shield_bedtime_enabled", True))
     bedtime_start = str(settings.get("shield_bedtime_start") or "22:00")
     bedtime_end = str(settings.get("shield_bedtime_end") or "06:00")
@@ -414,6 +576,12 @@ def _get_shield_state(include_tasks: bool = False) -> Dict[str, Any]:
 
     active = bool(is_bedtime or (enabled and not goal_reached))
     block_reason = "bedtime" if is_bedtime else ("focus" if (enabled and not goal_reached) else "unlocked")
+    app_blocker_enabled = bool(settings.get("shield_app_blocker_enabled", True))
+    blocked_apps = [
+        str(a).strip()
+        for a in (settings.get("shield_blocked_apps") or db.DEFAULT_SHIELD_APPS)
+        if str(a).strip()
+    ]
 
     out: Dict[str, Any] = {
         "today": today_str,
@@ -421,6 +589,9 @@ def _get_shield_state(include_tasks: bool = False) -> Dict[str, Any]:
         "enabled": enabled,
         "active": active,
         "block_reason": block_reason,
+        "smart_yt_study": smart_yt_study,
+        "app_blocker_enabled": app_blocker_enabled,
+        "blocked_apps": blocked_apps,
         "bedtime_enabled": bedtime_enabled,
         "bedtime_start": bedtime_start,
         "bedtime_end": bedtime_end,
@@ -446,6 +617,7 @@ def _get_shield_state(include_tasks: bool = False) -> Dict[str, Any]:
         out["tasks"] = _enrich_tasks_with_liquid(
             raw_tasks, day_data.get("sessions") or [], today_str, collector.get_status()
         )
+        out["parking_lot"] = db.list_parking_items(today_str)
     return out
 
 
@@ -552,6 +724,10 @@ class LucidHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query)
 
+        if path == "/api/health":
+            self._send_json({"ok": True, "app": "lucid"})
+            return
+
         if path == "/api/status":
             self._send_json(
                 {
@@ -573,6 +749,16 @@ class LucidHandler(BaseHTTPRequestHandler):
         if path == "/api/week":
             day_str = (qs.get("date") or [date.today().isoformat()])[0]
             self._send_json(analyzer.analyze_week(day_str))
+            return
+
+        if path == "/api/insights/trends":
+            day_str = (qs.get("date") or [date.today().isoformat()])[0]
+            self._send_json(analyzer.analyze_weekly_trends(day_str))
+            return
+
+        if path == "/api/shield/running-apps":
+            from .collector import list_running_gui_apps
+            self._send_json({"apps": list_running_gui_apps()})
             return
 
         if path == "/api/dots":
@@ -641,6 +827,8 @@ class LucidHandler(BaseHTTPRequestHandler):
                     "plan": plan,
                     "intention": ref.get("intention") or "",
                     "tasks": tasks,
+                    "parking_lot": db.list_parking_items(day_str),
+                    "history_7d": _build_bottle_history(day_str),
                     "prev_unfinished_count": db.count_prev_unfinished_tasks(day_str),
                     "bottle": {
                         "focus_seconds": focus_sec,
@@ -705,12 +893,58 @@ class LucidHandler(BaseHTTPRequestHandler):
 
         if path == "/api/shield/pass":
             domain = body.get("domain") or ""
-            minutes = int(body.get("minutes") or 5)
+            minutes = int(body.get("minutes") or 3)
             if not domain:
                 self._send_json({"error": "domain gerekli"}, 400)
                 return
             p = db.grant_shield_pass(domain, minutes)
             self._send_json({"ok": True, "pass": p, "shield": _get_shield_state(include_tasks=False)})
+            return
+
+        if path == "/api/shield/reflect-pass":
+            domain = body.get("domain") or ""
+            text = str(body.get("text") or "").strip()
+            words = re.findall(r"[A-Za-zçğıöşüÇĞİÖŞÜ0-9']+", text)
+            unique_meaningful = {w.lower() for w in words if len(w) >= 3}
+            if len(words) < 100:
+                self._send_json({"error": f"En az 100 kelime yazmalısın (şu an {len(words)}/100)."}, 400)
+                return
+            if len(unique_meaningful) < 28:
+                self._send_json({"error": "Aynı kelimeleri tekrar etmek yerine gerçekten düşüncelerini yaz (en az 28 farklı kelime)."}, 400)
+                return
+            today_str = date.today().isoformat()
+            db.save_shield_reflection(today_str, domain, text, len(words))
+            p = db.grant_shield_pass(domain, 3)
+            self._send_json({"ok": True, "pass": p, "word_count": len(words), "shield": _get_shield_state(include_tasks=False)})
+            return
+
+        if path == "/api/shield/check-url":
+            url = str(body.get("url") or "")
+            title = str(body.get("title") or "")
+            sh = _get_shield_state(include_tasks=False)
+            if not sh["active"]:
+                self._send_json({"allow": True, "reason": "shield_inactive"})
+                return
+            if sh["is_bedtime"] or not sh["smart_yt_study"]:
+                self._send_json({"allow": False, "reason": "bedtime_or_strict"})
+                return
+            allow, why = _is_educational_youtube(title, url, db.list_tasks(date.today().isoformat()))
+            self._send_json({"allow": allow, "reason": why})
+            return
+
+        if path == "/api/parking-lot":
+            day_str = body.get("day") or date.today().isoformat()
+            text = (body.get("text") or "").strip()
+            if not text:
+                self._send_json({"error": "Park edilecek not gerekli"}, 400)
+                return
+            item = db.add_parking_item(
+                day_str,
+                text=text,
+                source_domain=body.get("source_domain", ""),
+                source_url=body.get("source_url", ""),
+            )
+            self._send_json({"ok": True, "item": item}, 201)
             return
 
         if path == "/api/intent-override":
@@ -771,6 +1005,15 @@ class LucidHandler(BaseHTTPRequestHandler):
         if path == "/api/ai/analyze":
             day_str = body.get("day") or date.today().isoformat()
             res = analyzer.run_ai_deep_analysis(day_str)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/ai/chat":
+            question = str(body.get("question") or "").strip()
+            history = body.get("history") if isinstance(body.get("history"), list) else []
+            scope = str(body.get("scope") or "all")
+            cluster_id = str(body.get("cluster_id") or "")
+            res = analyzer.chat_with_lucid_data(question, history=history, scope=scope, cluster_id=cluster_id)
             self._send_json(res, 200 if res.get("ok") else 400)
             return
 
@@ -914,6 +1157,16 @@ class LucidHandler(BaseHTTPRequestHandler):
             updates: Dict[str, Any] = {}
             if "enabled" in body:
                 updates["shield_enabled"] = bool(body["enabled"])
+            if "smart_yt_study" in body:
+                updates["shield_smart_yt_study"] = bool(body["smart_yt_study"])
+            if "app_blocker_enabled" in body:
+                updates["shield_app_blocker_enabled"] = bool(body["app_blocker_enabled"])
+            if "blocked_apps" in body and isinstance(body["blocked_apps"], list):
+                clean_apps = sorted(
+                    {str(a).strip()[:60] for a in body["blocked_apps"] if str(a).strip()},
+                    key=lambda x: x.lower(),
+                )
+                updates["shield_blocked_apps"] = clean_apps
             if "bedtime_enabled" in body:
                 updates["shield_bedtime_enabled"] = bool(body["bedtime_enabled"])
             if "bedtime_start" in body and re.match(r"^\d{1,2}:\d{2}$", str(body["bedtime_start"]).strip()):
@@ -953,6 +1206,15 @@ class LucidHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "task": updated})
             return
 
+        m_park = re.match(r"^/api/parking-lot/(\d+)$", path)
+        if m_park:
+            updated = db.toggle_parking_item(int(m_park.group(1)), body.get("done"))
+            if not updated:
+                self._send_json({"error": "Kayıt bulunamadı"}, 404)
+                return
+            self._send_json({"ok": True, "item": updated})
+            return
+
         if path == "/api/settings":
             # Keep existing API key if empty string sent while not explicitly clearing
             if "ai_api_key" in body and body["ai_api_key"] == "" and not body.get("clear_api_key"):
@@ -982,6 +1244,12 @@ class LucidHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": ok})
             return
 
+        m_park = re.match(r"^/api/parking-lot/(\d+)$", path)
+        if m_park:
+            ok = db.delete_parking_item(int(m_park.group(1)))
+            self._send_json({"ok": ok})
+            return
+
         if path == "/api/shield/pass":
             body = self._read_json()
             domain = body.get("domain") or ""
@@ -1001,9 +1269,12 @@ class LucidHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, 404)
 
 
-def run_server() -> None:
-    db.init_db()
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
+
+def _run_startup_imports_bg() -> None:
     # Auto-import last 14 days of Chrome history & macOS Screen Time (when accessible)
     try:
         ch_res = importer.import_chrome_history(days=14)
@@ -1027,7 +1298,7 @@ def run_server() -> None:
         elif kc_res.get("permission_denied"):
             print(
                 "ℹ macOS uygulama geçmişi (knowledgeC.db) için Tam Disk Erişimi kapalı. "
-                "Açmak için: Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi → Terminal",
+                "Açmak için: Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi → Lucid",
                 flush=True,
             )
     except Exception:
@@ -1045,20 +1316,33 @@ def run_server() -> None:
     except Exception:
         pass
 
+
+def run_server() -> None:
+    import threading
+
+    db.init_db()
+
     # Seed initial demo day only if DB is still completely empty
     if not db.get_events_for_day(date.today().isoformat()) and not db.list_dots():
         demo_data.seed_demo_day(date.today().isoformat())
 
+    # Bind HTTP port FIRST so Lucid.app & browser connect in <100ms!
+    server = ReusableThreadingHTTPServer((HOST, PORT), LucidHandler)
+    print(f"✨ Lucid çalışıyor: http://{HOST}:{PORT}", flush=True)
+
+    collector.set_shield_state_fn(lambda: _get_shield_state(include_tasks=False))
     collector.start()
     graph_builder.start()
-    server = ThreadingHTTPServer((HOST, PORT), LucidHandler)
-    print(f"✨ Lucid çalışıyor: http://{HOST}:{PORT}", flush=True)
+    threading.Thread(target=_run_startup_imports_bg, name="LucidStartupSync", daemon=True).start()
 
     def _shutdown(signum: int, frame: Any) -> None:
         graph_builder.stop()
         collector.stop()
-        server.shutdown()
-        sys.exit(0)
+        try:
+            server.server_close()
+        except Exception:
+            pass
+        os._exit(0)
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)

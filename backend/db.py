@@ -42,6 +42,15 @@ DEFAULT_SHIELD_DOMAINS = [
     "skyshowtime.com",
 ]
 
+DEFAULT_SHIELD_APPS = [
+    "WhatsApp",
+    "Discord",
+    "Steam",
+    "Telegram",
+    "Epic Games Launcher",
+    "League of Legends",
+]
+
 DEFAULT_SETTINGS = {
     "user_name": "",
     "poll_interval_sec": "5",
@@ -50,6 +59,9 @@ DEFAULT_SETTINGS = {
     "collector_paused": "false",
     "shield_enabled": "true",
     "shield_domains": json.dumps(DEFAULT_SHIELD_DOMAINS),
+    "shield_app_blocker_enabled": "true",
+    "shield_blocked_apps": json.dumps(DEFAULT_SHIELD_APPS),
+    "shield_smart_yt_study": "true",
     "shield_bedtime_enabled": "true",
     "shield_bedtime_start": "22:00",
     "shield_bedtime_end": "06:00",
@@ -221,7 +233,28 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS shield_passes (
                 domain TEXT PRIMARY KEY,
                 expires_at REAL NOT NULL,
-                minutes INTEGER DEFAULT 5,
+                minutes INTEGER DEFAULT 3,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS parking_lot (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day TEXT NOT NULL,
+                text TEXT NOT NULL,
+                source_domain TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                done INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_parking_lot_day ON parking_lot(day);
+
+            CREATE TABLE IF NOT EXISTS shield_reflections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day TEXT NOT NULL,
+                domain TEXT DEFAULT '',
+                word_count INTEGER DEFAULT 0,
+                text TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
 
@@ -265,7 +298,7 @@ def get_all_settings() -> Dict[str, Any]:
     parsed: Dict[str, Any] = {}
     for k, default_v in DEFAULT_SETTINGS.items():
         val = raw.get(k, default_v)
-        if k in ("privacy_apps", "privacy_domains", "custom_focus_keywords", "custom_drift_keywords", "shield_domains"):
+        if k in ("privacy_apps", "privacy_domains", "custom_focus_keywords", "custom_drift_keywords", "shield_domains", "shield_blocked_apps"):
             try:
                 parsed[k] = json.loads(val)
             except Exception:
@@ -275,7 +308,7 @@ def get_all_settings() -> Dict[str, Any]:
                 parsed[k] = int(val)
             except Exception:
                 parsed[k] = int(default_v)
-        elif k in ("collector_paused", "shield_enabled", "shield_bedtime_enabled"):
+        elif k in ("collector_paused", "shield_enabled", "shield_bedtime_enabled", "shield_smart_yt_study", "shield_app_blocker_enabled"):
             parsed[k] = val.lower() == "true"
         else:
             parsed[k] = val
@@ -1217,6 +1250,8 @@ def carry_over_unfinished_tasks(target_day: str) -> int:
 # ---------- Focus Shield Temporary Passes (1 / 5 / 10 min) ----------
 def _normalize_domain_key(domain: str) -> str:
     d = str(domain or "").strip().lower()
+    if d.startswith("app:"):
+        return "app:" + d[4:].strip()[:80]
     d = d.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
     if d.startswith("www."):
         d = d[4:]
@@ -1376,3 +1411,81 @@ def save_ai_chapters(day_str: str, chapters: List[Dict[str, Any]]) -> None:
     existing = get_ai_story(day_str)
     existing["chapters"] = chapters
     save_ai_story(day_str, existing)
+
+
+# ---------- Distraction Parking Lot ("Sonraya Park Et") & Reflections ----------
+def list_parking_items(day_str: Optional[str] = None) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    if day_str:
+        rows = conn.execute(
+            """
+            SELECT * FROM parking_lot
+            WHERE day = ? OR (day < ? AND done = 0)
+            ORDER BY done ASC, id DESC
+            LIMIT 40
+            """,
+            (day_str, day_str),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM parking_lot ORDER BY done ASC, id DESC LIMIT 40"
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def add_parking_item(day_str: str, text: str, source_domain: str = "", source_url: str = "") -> Dict[str, Any]:
+    clean = str(text or "").strip()[:280]
+    now = datetime.now().isoformat(timespec="seconds")
+    conn = get_connection()
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT INTO parking_lot (day, text, source_domain, source_url, done, created_at)
+            VALUES (?, ?, ?, ?, 0, ?)
+            """,
+            (day_str, clean, str(source_domain or "").strip()[:80], str(source_url or "").strip()[:400], now),
+        )
+        pid = int(cur.lastrowid or 0)
+        row = conn.execute("SELECT * FROM parking_lot WHERE id = ?", (pid,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
+def toggle_parking_item(item_id: int, done: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM parking_lot WHERE id = ?", (item_id,)).fetchone()
+    if not row:
+        conn.close()
+        return None
+    new_done = (1 if done else 0) if done is not None else (0 if row["done"] else 1)
+    with conn:
+        conn.execute("UPDATE parking_lot SET done = ? WHERE id = ?", (new_done, item_id))
+        updated = conn.execute("SELECT * FROM parking_lot WHERE id = ?", (item_id,)).fetchone()
+    conn.close()
+    return dict(updated) if updated else None
+
+
+def delete_parking_item(item_id: int) -> bool:
+    conn = get_connection()
+    with conn:
+        cur = conn.execute("DELETE FROM parking_lot WHERE id = ?", (item_id,))
+        ok = cur.rowcount > 0
+    conn.close()
+    return ok
+
+
+def save_shield_reflection(day_str: str, domain: str, text: str, word_count: int) -> Dict[str, Any]:
+    now = datetime.now().isoformat(timespec="seconds")
+    conn = get_connection()
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT INTO shield_reflections (day, domain, word_count, text, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (day_str, str(domain or "").strip()[:80], int(word_count or 0), str(text or "").strip()[:3000], now),
+        )
+        rid = int(cur.lastrowid or 0)
+    conn.close()
+    return {"id": rid, "day": day_str, "domain": domain, "word_count": word_count}

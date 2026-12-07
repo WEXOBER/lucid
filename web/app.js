@@ -11,9 +11,15 @@
     highlightedTrackId: null,
     selectedDrilldown: null, // { title, subtitle, clips, trackColor }
     graphData: { nodes: [], links: [], tags: [] },
+    graphDayFilter: "all", // all | today | 3d | 7d | 14d | day:YYYY-MM-DD
+    graphAvailableDays: [],
+    activeClusterFilter: "",
     selectedDotId: null,
     activeTagFilter: "",
     graphSearch: "",
+    trendsData: null,
+    chatHistory: [],
+    chatClusterId: "",
     settings: null,
   };
 
@@ -232,9 +238,121 @@
     state.dayData = data;
     renderTimelineView(data);
     loadPlan(state.selectedDay).catch(() => {});
+    loadWeeklyTrends(state.selectedDay).catch(() => {});
     if (refreshWeek && state.scheduleLayout === "calendar") {
       await loadWeek(state.selectedDay);
     }
+  }
+
+  // ---------- #7: Weekly Trends & Deep Insights ----------
+  async function loadWeeklyTrends(anchorDay) {
+    const d = anchorDay || state.selectedDay;
+    if (!d) return;
+    const data = await api(`/api/insights/trends?date=${encodeURIComponent(d)}`);
+    state.trendsData = data;
+    renderWeeklyTrends(data);
+  }
+
+  function renderWeeklyTrends(t) {
+    if (!t || !t.this_week) return;
+    const tw = t.this_week;
+    const delta = t.focus_delta_pct;
+    const deltaText =
+      delta === null || delta === undefined
+        ? "Önceki hafta verisi yok"
+        : delta > 0
+        ? `▲ +%${delta} geçen haftaya göre`
+        : delta < 0
+        ? `▼ -%${Math.abs(delta)} geçen haftaya göre`
+        : "• Geçen haftayla aynı";
+    const deltaClass = delta > 0 ? "pos" : delta < 0 ? "neg" : "";
+
+    const topD = (t.top_distractors || [])[0];
+    const grid = $("#wtMetricsGrid");
+    if (grid) {
+      grid.innerHTML = `
+        <div class="wt-metric">
+          <div class="wt-metric-lbl">Son 7 Gün Odak</div>
+          <div class="wt-metric-val">${fmtDuration(tw.focus_seconds)}</div>
+          <div class="wt-metric-sub ${deltaClass}">${esc(deltaText)}</div>
+        </div>
+        <div class="wt-metric">
+          <div class="wt-metric-lbl">En Verimli Saat Aralığın</div>
+          <div class="wt-metric-val" style="color:#7dd3fc;">${esc(t.peak_window || "—")}</div>
+          <div class="wt-metric-sub">${t.peak_window_seconds ? `${fmtDuration(t.peak_window_seconds)} derin odak` : "Veri birikiyor"}</div>
+        </div>
+        <div class="wt-metric">
+          <div class="wt-metric-lbl">Odak / Sapma Oranı</div>
+          <div class="wt-metric-val" style="color:${tw.focus_ratio_pct >= 65 ? "#63e686" : "#ffd60a"};">%${tw.focus_ratio_pct}</div>
+          <div class="wt-metric-sub">Sapma: ${fmtDuration(tw.drift_seconds)}</div>
+        </div>
+        <div class="wt-metric">
+          <div class="wt-metric-lbl">En Büyük Dikkat Hırsızı</div>
+          <div class="wt-metric-val" style="color:#ff9c96;font-size:16px;">${topD ? esc(topD.name) : "Yok 🎉"}</div>
+          <div class="wt-metric-sub">${topD ? `${fmtDuration(topD.seconds)} · sapmaların %${topD.pct}'i` : "Harika disiplin!"}</div>
+        </div>`;
+    }
+
+    // 7-day sparkline bars (Focus emerald/blue vs Drift coral)
+    const spark = $("#wtSparkBars");
+    if (spark) {
+      const days = tw.daily || [];
+      const maxSec = Math.max(1800, ...days.map((d) => (d.focus_seconds || 0) + (d.drift_seconds || 0)));
+      spark.innerHTML = days
+        .map((d) => {
+          const fH = Math.round(((d.focus_seconds || 0) / maxSec) * 92);
+          const drH = Math.round(((d.drift_seconds || 0) / maxSec) * 92);
+          return `
+            <button type="button" class="wt-spark-col ${d.day === state.selectedDay ? "active" : ""}" data-wtday="${esc(d.day)}"
+              title="${esc(formatDayTr(d.day))}: Odak ${fmtDuration(d.focus_seconds)} · Sapma ${fmtDuration(d.drift_seconds)}">
+              <div class="wt-spark-stack">
+                ${drH > 0 ? `<div class="wt-bar-drift" style="height:${Math.max(4, drH)}px;"></div>` : ""}
+                ${fH > 0 ? `<div class="wt-bar-focus" style="height:${Math.max(4, fH)}px;"></div>` : ""}
+              </div>
+              <span class="wt-spark-lbl">${esc(d.weekday_short)}</span>
+              <span class="wt-spark-num">${d.day_num}</span>
+            </button>`;
+        })
+        .join("");
+
+      spark.querySelectorAll(".wt-spark-col").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const target = btn.dataset.wtday;
+          if (!target) return;
+          await loadDay(target, true);
+          renderDayPicker();
+        });
+      });
+    }
+
+    const obsEl = $("#wtObsList");
+    if (obsEl) {
+      obsEl.innerHTML = (t.observations || [])
+        .map((o) => `<div class="wt-obs-pill">${esc(o)}</div>`)
+        .join("");
+    }
+
+    const renderMiniBars = (el, list, color) => {
+      if (!el) return;
+      if (!list || list.length === 0) {
+        el.innerHTML = `<div class="muted small">Kayıt yok</div>`;
+        return;
+      }
+      const maxS = Math.max(60, ...list.map((x) => x.seconds || 0));
+      el.innerHTML = list
+        .slice(0, 3)
+        .map((x) => {
+          const w = Math.max(8, Math.round((x.seconds / maxS) * 100));
+          return `
+            <div class="wt-mini-row">
+              <div class="wt-mini-top"><span>${esc(x.name)}</span><strong>${fmtDuration(x.seconds)}</strong></div>
+              <div class="wt-mini-track"><div style="width:${w}%;background:${color};"></div></div>
+            </div>`;
+        })
+        .join("");
+    };
+    renderMiniBars($("#wtFocusDrivers"), t.top_focus_drivers, "#30d158");
+    renderMiniBars($("#wtTopDistractors"), t.top_distractors, "#ff453a");
   }
 
   let gcalHasAutoScrolled = false;
@@ -1373,6 +1491,9 @@
     const toggle = $("#shieldEnabledToggle");
     if (toggle) toggle.checked = Boolean(sh.enabled);
 
+    const ytToggle = $("#shieldSmartYtToggle");
+    if (ytToggle) ytToggle.checked = Boolean(sh.smart_yt_study);
+
     const bedToggle = $("#shieldBedtimeToggle");
     if (bedToggle) bedToggle.checked = Boolean(sh.bedtime_enabled);
     const bedSel = $("#shieldBedtimeStartSelect");
@@ -1442,19 +1563,59 @@
       }
     }
 
+    const appToggle = $("#shieldAppBlockerToggle");
+    if (appToggle) appToggle.checked = Boolean(sh.app_blocker_enabled);
+
+    const appChipsWrap = $("#shieldAppChips");
+    if (appChipsWrap) {
+      const apps = sh.blocked_apps || [];
+      if (apps.length === 0) {
+        appChipsWrap.innerHTML = `<span class="muted small">Engelli Mac uygulaması yok — WhatsApp, Steam, Discord vb. ekleyebilirsin.</span>`;
+      } else {
+        appChipsWrap.innerHTML = apps
+          .map(
+            (a) => `
+          <span class="shield-chip app-chip">
+            <span>💻 ${esc(a)}</span>
+            <button type="button" class="shield-chip-del shield-app-del" data-app="${esc(a)}" title="Listeden çıkar">✕</button>
+          </span>`
+          )
+          .join("");
+
+        appChipsWrap.querySelectorAll(".shield-app-del").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const target = btn.dataset.app;
+            const next = (state.shieldData?.blocked_apps || []).filter((x) => x !== target);
+            try {
+              const res = await api("/api/shield", {
+                method: "PUT",
+                body: JSON.stringify({ blocked_apps: next }),
+              });
+              state.shieldData = res.shield;
+              renderShieldCard(res.shield);
+              showToast(`${target} uygulama kalkanından çıkarıldı`);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        });
+      }
+    }
+
     const passesWrap = $("#shieldActivePassesWrap");
     const passesList = $("#shieldActivePasses");
     const passEntries = Object.values(sh.active_passes || {});
     if (passesWrap && passesList) {
       passesWrap.classList.toggle("hidden", passEntries.length === 0);
       passesList.innerHTML = passEntries
-        .map(
-          (p) => `
+        .map((p) => {
+          const disp = p.domain.startsWith("app:") ? `💻 ${p.domain.slice(4)}` : p.domain;
+          return `
         <div class="shield-pass-row">
-          <span>⏱ <strong>${esc(p.domain)}</strong> · ${fmtDuration(p.remaining_seconds)} kaldı</span>
+          <span>⏱ <strong>${esc(disp)}</strong> · ${fmtDuration(p.remaining_seconds)} kaldı</span>
           <button type="button" class="btn btn-sm btn-ghost shield-revoke-btn" data-dom="${esc(p.domain)}">🔒 Hemen Kilitle</button>
-        </div>`
-        )
+        </div>`;
+        })
         .join("");
 
       passesList.querySelectorAll(".shield-revoke-btn").forEach((btn) => {
@@ -1816,6 +1977,144 @@
     }
 
     requestAnimationFrame(drawTaskToBottlePipes);
+    renderBottleHistory(data.history_7d);
+    renderParkingLot(data.parking_lot || [], goalReached);
+  }
+
+  // 7-Day Mini Glass Bottles & Streak Ribbon
+  function renderBottleHistory(hist) {
+    if (!hist) return;
+    const streak = Number(hist.streak_days || 0);
+    const weekSec = Number(hist.week_focus_seconds || 0);
+    const goalsHit = Number(hist.goals_hit_7d || 0);
+
+    const streakEl = $("#bhStreakPill");
+    if (streakEl) {
+      streakEl.classList.toggle("active-streak", streak > 0);
+      streakEl.textContent =
+        streak > 0
+          ? `🔥 ${streak} Günlük Seri`
+          : "🎯 İlk Serini Başlat";
+    }
+    if ($("#bhWeekTotal")) $("#bhWeekTotal").textContent = `Son 7 Gün: ${fmtDuration(weekSec)} odak`;
+    if ($("#bhGoalsHit")) $("#bhGoalsHit").textContent = `${goalsHit}/7 gün şişe %100 doldu · Güne geçmek için şişeye tıkla`;
+
+    const row = $("#bhBottlesRow");
+    if (!row) return;
+    const days = hist.days || [];
+    row.innerHTML = days
+      .map((d, idx) => {
+        const pct = Math.max(0, Math.min(100, Math.round(d.fill_pct || 0)));
+        const isSel = d.day === state.selectedDay;
+        const isFull = Boolean(d.goal_reached);
+        // Mini bottle interior cavity: y=14..48 (34px height)
+        const fillH = Math.round((pct / 100) * 34);
+        const fillY = 48 - fillH;
+        const waterCol = isFull ? "#30d158" : pct >= 55 ? "#38bdf8" : "#0a84ff";
+        const clipId = `miniBottleClip_${idx}`;
+        return `
+          <button
+            type="button"
+            class="mini-bottle-day ${isSel ? "selected" : ""} ${isFull ? "full" : ""} ${d.is_today ? "today" : ""}"
+            data-bday="${esc(d.day)}"
+            title="${esc(formatDayTr(d.day))}: ${fmtDuration(d.focus_seconds)} / ${fmtHoursMin(d.target_minutes)} (%${pct})"
+          >
+            <svg class="mini-bottle-icon" viewBox="0 0 36 54" aria-hidden="true">
+              <defs>
+                <clipPath id="${clipId}">
+                  <path d="M 13,8 L 13,14 C 13,16 6,19 6,24 L 6,44 C 6,47 8.5,49 11.5,49 L 24.5,49 C 27.5,49 30,47 30,44 L 30,24 C 30,19 23,16 23,14 L 23,8 Z" />
+                </clipPath>
+              </defs>
+              <path d="M 13,8 L 13,14 C 13,16 6,19 6,24 L 6,44 C 6,47 8.5,49 11.5,49 L 24.5,49 C 27.5,49 30,47 30,44 L 30,24 C 30,19 23,16 23,14 L 23,8 Z"
+                    fill="rgba(255,255,255,0.05)" stroke="${isFull ? "rgba(48,209,88,0.65)" : "rgba(255,255,255,0.24)"}" stroke-width="1.3" />
+              <g clip-path="url(#${clipId})">
+                ${fillH > 0 ? `<rect x="4" y="${fillY}" width="28" height="${fillH + 2}" fill="${waterCol}" opacity="0.88" />` : ""}
+              </g>
+              <rect x="11" y="4" width="14" height="4" rx="2" fill="rgba(255,255,255,0.22)" />
+            </svg>
+            <span class="mb-pct">${isFull ? "✓" : `%${pct}`}</span>
+            <span class="mb-day">${esc(d.weekday_short)} ${d.day_num}</span>
+          </button>`;
+      })
+      .join("");
+
+    row.querySelectorAll(".mini-bottle-day").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = btn.dataset.bday;
+        if (!target) return;
+        await loadDay(target, true);
+        renderDayPicker();
+      });
+    });
+  }
+
+  // Distraction Parking Lot ("Sonraya Park Ettiklerin")
+  function renderParkingLot(items, goalReached) {
+    const listEl = $("#parkingLotList");
+    const countPill = $("#parkingCountPill");
+    const subEl = $("#parkingLotSubtitle");
+    if (!listEl) return;
+
+    const pending = items.filter((i) => !i.done);
+    if (countPill) {
+      countPill.textContent = `${pending.length} bekliyor`;
+      countPill.className = "mini-pill" + (goalReached && pending.length > 0 ? " emerald" : "");
+    }
+    if (subEl) {
+      subEl.textContent = goalReached
+        ? "🎉 Şişen doldu! Çalışırken park ettiğin tüm düşüncelere şimdi gönül rahatlığıyla bakabilirsin."
+        : "Çalışırken aklına takılanları buraya park et — şişen dolunca dağılmadan tek tek bak.";
+    }
+
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="muted small" style="padding:6px 2px;">Henüz park edilen bir fikir yok. Kalkan ekranından veya yukarıdan hızlıca ekleyebilirsin.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map(
+        (it) => `
+      <div class="parking-row ${it.done ? "done" : ""}" data-pid="${it.id}">
+        <button type="button" class="task-check-btn ${it.done ? "checked" : ""}" title="${it.done ? "Bekliyor yap" : "Bakıldı işaretle"}">
+          ${it.done ? "✓" : ""}
+        </button>
+        <div style="flex:1;min-width:0;">
+          <div class="parking-row-text">
+            ${
+              it.source_url && goalReached
+                ? `<a href="${esc(it.source_url)}" target="_blank" rel="noopener" style="color:#7dd3fc;text-decoration:none;">${esc(it.text)} ↗</a>`
+                : esc(it.text)
+            }
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:2px;">
+            ${esc(formatDayTr(it.day))}${it.source_domain ? ` · ${esc(it.source_domain)}` : ""}
+            ${it.source_url && !goalReached ? " · 🔒 Şişe dolunca link açılır" : ""}
+          </div>
+        </div>
+        <button type="button" class="task-icon-btn park-del-btn" title="Sil">✕</button>
+      </div>`
+      )
+      .join("");
+
+    listEl.querySelectorAll(".parking-row").forEach((row) => {
+      const pid = Number(row.dataset.pid);
+      row.querySelector(".task-check-btn")?.addEventListener("click", async () => {
+        try {
+          await api(`/api/parking-lot/${pid}`, { method: "PUT", body: JSON.stringify({}) });
+          await loadPlan(state.selectedDay);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      row.querySelector(".park-del-btn")?.addEventListener("click", async () => {
+        try {
+          await api(`/api/parking-lot/${pid}`, { method: "DELETE" });
+          await loadPlan(state.selectedDay);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
   }
 
   // Draws real translucent curved SVG glass pipes from each Task Liquid Tube into the lowered Focus Bottle neck!
@@ -2029,6 +2328,8 @@
     let alpha = 1.0;
 
     let hoveredId = null;
+    let hoveredClusterId = null;
+    let clusterHitBoxes = []; // [{ cid, x, y, w, h }] in world coords
     let draggingNode = null;
     let isPanning = false;
     let panStartX = 0, panStartY = 0;
@@ -2209,7 +2510,33 @@
       targetCamY = -n.y * targetZoom;
     }
 
+    function focusCluster(clusterId) {
+      if (!clusterId) {
+        fitToView();
+        return;
+      }
+      const cNodes = nodes.filter((n) => (n.cluster_id || "general") === clusterId);
+      if (cNodes.length === 0) return;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const n of cNodes) {
+        minX = Math.min(minX, n.x - 85);
+        maxX = Math.max(maxX, n.x + 85);
+        minY = Math.min(minY, n.y - 75);
+        maxY = Math.max(maxY, n.y + 65);
+      }
+      const spanX = Math.max(220, maxX - minX);
+      const spanY = Math.max(200, maxY - minY);
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      targetZoom = Math.max(0.45, Math.min(1.55, Math.min((width - 80) / spanX, (height - 80) / spanY)));
+      targetCamX = -cx * targetZoom;
+      targetCamY = -cy * targetZoom;
+    }
+
     function nodeMatchesFilter(n) {
+      if (state.activeClusterFilter && (n.cluster_id || "general") !== state.activeClusterFilter) {
+        return false;
+      }
       if (state.activeTagFilter && !(n.tags || []).includes(state.activeTagFilter)) {
         return false;
       }
@@ -2371,14 +2698,15 @@
         });
       }
 
-      // 0. Subtle translucent Cluster Island Halos & Region Titles (makes 150+ dots instantly readable!)
+      // 0. Clickable Cluster Island Halos & Region Titles (#9 Cluster Focus!)
+      clusterHitBoxes = [];
       if (phys.showClusterTitles && phys.clusterSep >= 0.35) {
         const boundsByCluster = new Map();
         for (const n of nodes) {
-          if (!nodeMatchesFilter(n)) continue;
           const cid = n.cluster_id || "general";
           const b = boundsByCluster.get(cid) || {
-            sumX: 0, sumY: 0, minY: Infinity, count: 0, maxR: 0,
+            cid,
+            sumX: 0, sumY: 0, minY: Infinity, count: 0,
             label: n.cluster_label || "Genel",
             color: n.cluster_color || "#94a3b8",
           };
@@ -2389,25 +2717,49 @@
           boundsByCluster.set(cid, b);
         }
         for (const b of boundsByCluster.values()) {
-          if (b.count < 2) continue;
+          if (b.count < 1) continue;
           const cx = b.sumX / b.count;
           const cy = b.sumY / b.count;
+          const isFocusedC = state.activeClusterFilter === b.cid;
+          const isOtherC = Boolean(state.activeClusterFilter) && !isFocusedC;
+          const isHoveredC = hoveredClusterId === b.cid;
+
           // Soft ambient nebula aura per island
           const auraR = 90 + Math.sqrt(b.count) * 44;
           const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, auraR);
-          grad.addColorStop(0, hexToRgba(b.color, focusId ? 0.03 : 0.085));
+          grad.addColorStop(0, hexToRgba(b.color, isOtherC ? 0.018 : isFocusedC ? 0.14 : focusId ? 0.03 : 0.085));
           grad.addColorStop(1, "rgba(0,0,0,0)");
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
           ctx.fill();
 
-          // Crisp floating island header above cluster
-          const titleSize = Math.max(12, Math.min(26, 15 / Math.max(0.45, zoom)));
+          // Crisp clickable floating island header pill above cluster
+          const titleSize = Math.max(12, Math.min(25, 14.5 / Math.max(0.45, zoom)));
           ctx.font = `700 ${titleSize.toFixed(1)}px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif`;
           ctx.textAlign = "center";
-          ctx.fillStyle = hexToRgba(b.color, focusId ? 0.35 : 0.92);
-          ctx.fillText(`${b.label.toUpperCase()} (${b.count})`, cx, b.minY - 26);
+          const hdrText = `${b.label.toUpperCase()} (${b.count})`;
+          const tw = ctx.measureText(hdrText).width;
+          const padX = 12 / Math.max(0.55, zoom);
+          const padY = 6 / Math.max(0.55, zoom);
+          const bx = cx - tw / 2 - padX;
+          const by = b.minY - 26 - titleSize - padY * 0.6;
+          const bw = tw + padX * 2;
+          const bh = titleSize + padY * 2;
+
+          clusterHitBoxes.push({ cid: b.cid, x: bx, y: by, w: bw, h: bh });
+
+          if (isFocusedC || isHoveredC) {
+            ctx.fillStyle = hexToRgba(b.color, isFocusedC ? 0.24 : 0.14);
+            drawRoundedRect(bx, by, bw, bh, bh / 2);
+            ctx.fill();
+            ctx.strokeStyle = hexToRgba(b.color, isFocusedC ? 0.85 : 0.55);
+            ctx.lineWidth = 1.4 / Math.max(0.5, zoom);
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = hexToRgba(b.color, isOtherC ? 0.28 : isFocusedC || isHoveredC ? 1 : focusId ? 0.35 : 0.92);
+          ctx.fillText(hdrText, cx, b.minY - 26);
         }
       }
 
@@ -2552,14 +2904,28 @@
       return null;
     }
 
+    function hitTestCluster(mx, my) {
+      const w = screenToWorld(mx, my);
+      for (let i = clusterHitBoxes.length - 1; i >= 0; i--) {
+        const box = clusterHitBoxes[i];
+        if (w.x >= box.x && w.x <= box.x + box.w && w.y >= box.y && w.y <= box.y + box.h) {
+          return box.cid;
+        }
+      }
+      return null;
+    }
+
     function getCanvasCoords(e) {
       const rect = canvas.getBoundingClientRect();
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     }
 
+    let downClusterId = null;
+
     function onMouseDown(e) {
       const pos = getCanvasCoords(e);
       const hit = hitTest(pos.x, pos.y);
+      downClusterId = hit ? null : hitTestCluster(pos.x, pos.y);
       dragMoved = false;
       targetCamX = null;
       targetCamY = null;
@@ -2594,16 +2960,20 @@
       }
       const hit = hitTest(pos.x, pos.y);
       hoveredId = hit ? hit.id : null;
-      canvas.style.cursor = hit ? "pointer" : "grab";
+      hoveredClusterId = hit ? null : hitTestCluster(pos.x, pos.y);
+      canvas.style.cursor = hit || hoveredClusterId ? "pointer" : "grab";
     }
 
     function onMouseUp(e) {
       if (draggingNode && !dragMoved) {
         selectDot(draggingNode.id, false);
+      } else if (downClusterId && !dragMoved) {
+        selectCluster(state.activeClusterFilter === downClusterId ? "" : downClusterId);
       } else if (isPanning && !dragMoved && e.target === canvas) {
         selectDot(null, false);
       }
       draggingNode = null;
+      downClusterId = null;
       isPanning = false;
     }
 
@@ -2620,8 +2990,262 @@
       camY = pos.y - height / 2 - before.y * zoom;
     }
 
-    return { init, resize, setData, start, fitToView, focusNode, setPhysics, resetPhysics };
+    return { init, resize, setData, start, fitToView, focusNode, focusCluster, setPhysics, resetPhysics };
   })();
+
+  function getLocalTodayIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function shiftIsoDate(isoStr, deltaDays) {
+    const dt = new Date(`${isoStr}T12:00:00`);
+    dt.setDate(dt.getDate() + deltaDays);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function getDotDaysSet(dot) {
+    const s = new Set();
+    for (const grp of dot.day_breakdown || []) {
+      if (grp.day) s.add(grp.day);
+    }
+    if (dot.day) s.add(dot.day);
+    if (dot.last_day) s.add(dot.last_day);
+    return s;
+  }
+
+  function formatGraphDayFilterLabel(val) {
+    if (!val || val === "all") return "Tüm Günler";
+    if (val === "today") return "Bugün";
+    if (val === "3d") return "Son 3 Gün";
+    if (val === "7d") return "Son 7 Gün";
+    if (val === "14d") return "Son 14 Gün";
+    if (val.startsWith("day:")) return formatDayTr(val.slice(4));
+    return val;
+  }
+
+  function getFilteredGraphSlice() {
+    const allNodes = state.graphData.nodes || [];
+    const allLinks = state.graphData.links || [];
+    const filter = state.graphDayFilter || "all";
+
+    if (filter === "all") {
+      return {
+        nodes: allNodes,
+        links: allLinks,
+        tags: state.graphData.tags || [],
+      };
+    }
+
+    const todayIso = getLocalTodayIso();
+    let matchDay = () => true;
+    if (filter === "today") {
+      matchDay = (d) => d === todayIso;
+    } else if (filter === "3d") {
+      const cut = shiftIsoDate(todayIso, -2);
+      matchDay = (d) => d >= cut && d <= todayIso;
+    } else if (filter === "7d") {
+      const cut = shiftIsoDate(todayIso, -6);
+      matchDay = (d) => d >= cut && d <= todayIso;
+    } else if (filter === "14d") {
+      const cut = shiftIsoDate(todayIso, -13);
+      matchDay = (d) => d >= cut && d <= todayIso;
+    } else if (filter.startsWith("day:")) {
+      const exact = filter.slice(4);
+      matchDay = (d) => d === exact;
+    }
+
+    const nodes = [];
+    const idSet = new Set();
+    for (const n of allNodes) {
+      const days = getDotDaysSet(n);
+      let ok = false;
+      for (const d of days) {
+        if (matchDay(d)) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) continue;
+
+      let sliceSec = 0;
+      for (const grp of n.day_breakdown || []) {
+        if (matchDay(grp.day)) sliceSec += Number(grp.total_seconds || 0);
+      }
+      nodes.push({
+        ...n,
+        filtered_seconds: sliceSec > 0 ? sliceSec : Number(n.total_seconds || n.duration_seconds || 0),
+        total_seconds: sliceSec > 0 ? sliceSec : Number(n.total_seconds || n.duration_seconds || 0),
+      });
+      idSet.add(n.id);
+    }
+
+    const links = allLinks.filter((l) => idSet.has(l.source) && idSet.has(l.target));
+
+    const tagCounts = new Map();
+    for (const n of nodes) {
+      for (const t of n.tags || []) {
+        tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      }
+    }
+    const tags = Array.from(tagCounts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+
+    return { nodes, links, tags };
+  }
+
+  function renderGraphDayBar() {
+    const allNodes = state.graphData.nodes || [];
+    const dayCounts = new Map();
+    for (const n of allNodes) {
+      for (const d of getDotDaysSet(n)) {
+        dayCounts.set(d, (dayCounts.get(d) || 0) + 1);
+      }
+    }
+    const sortedDays = Array.from(dayCounts.keys()).sort((a, b) => b.localeCompare(a));
+    state.graphAvailableDays = sortedDays;
+
+    const todayIso = getLocalTodayIso();
+    const filter = state.graphDayFilter || "all";
+
+    // Highlight preset pills
+    $$("#graphDayPresets .pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.gday === filter);
+    });
+
+    // Populate specific day dropdown
+    const sel = $("#graphDaySelect");
+    if (sel) {
+      const opts = [
+        `<option value="all">📅 Gün seç (${sortedDays.length} gün)</option>`,
+        ...sortedDays.map((d) => {
+          const cnt = dayCounts.get(d) || 0;
+          const prefix = d === todayIso ? "Bugün · " : "";
+          return `<option value="day:${esc(d)}">${esc(prefix + formatDayTr(d))} (${cnt} dot)</option>`;
+        }),
+      ];
+      sel.innerHTML = opts.join("");
+      sel.value = filter.startsWith("day:") && sortedDays.includes(filter.slice(4)) ? filter : "all";
+    }
+
+    // Update Prev / Next day step buttons
+    const prevBtn = $("#graphPrevDayBtn");
+    const nextBtn = $("#graphNextDayBtn");
+    if (prevBtn && nextBtn) {
+      if (sortedDays.length === 0) {
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+      } else if (filter.startsWith("day:")) {
+        const idx = sortedDays.indexOf(filter.slice(4));
+        // sortedDays is newest-first: prev = older (idx + 1), next = newer (idx - 1)
+        prevBtn.disabled = idx === -1 || idx >= sortedDays.length - 1;
+        nextBtn.disabled = idx <= 0;
+      } else {
+        prevBtn.disabled = false;
+        nextBtn.disabled = true;
+      }
+    }
+
+    const slice = getFilteredGraphSlice();
+    const lbl = $("#graphDayCountLabel");
+    if (lbl) {
+      lbl.textContent =
+        filter === "all"
+          ? `${allNodes.length} dot · ${sortedDays.length} gün`
+          : `${slice.nodes.length} / ${allNodes.length} dot`;
+    }
+  }
+
+  function applyGraphDayFilter(filterVal, shouldFit = true) {
+    state.graphDayFilter = filterVal || "all";
+    const slice = getFilteredGraphSlice();
+
+    if (state.selectedDotId && !slice.nodes.some((n) => n.id === state.selectedDotId)) {
+      state.selectedDotId = null;
+    }
+    if (state.activeTagFilter && !slice.tags.some((t) => t.tag === state.activeTagFilter)) {
+      state.activeTagFilter = "";
+    }
+    if (state.activeClusterFilter && !slice.nodes.some((n) => (n.cluster_id || "general") === state.activeClusterFilter)) {
+      state.activeClusterFilter = "";
+    }
+
+    graphEngine.setData(slice.nodes, slice.links);
+    if (shouldFit) {
+      if (state.activeClusterFilter) {
+        graphEngine.focusCluster(state.activeClusterFilter);
+      } else {
+        graphEngine.fitToView();
+      }
+    }
+    renderGraphDayBar();
+    renderGraphClusterBar(slice.nodes);
+    renderGraphTagBar(slice.tags, slice.nodes.length);
+    renderGraphInspector();
+  }
+
+  // #9: Clickable Cluster Island Focus
+  function renderGraphClusterBar(nodes) {
+    const bar = $("#graphClusterBar");
+    if (!bar) return;
+    const map = new Map();
+    for (const n of nodes || []) {
+      const cid = n.cluster_id || "general";
+      const cur = map.get(cid) || {
+        cid,
+        label: n.cluster_label || "Genel",
+        color: n.cluster_color || "#94a3b8",
+        count: 0,
+      };
+      cur.count += 1;
+      map.set(cid, cur);
+    }
+    const clusters = Array.from(map.values()).sort((a, b) => b.count - a.count);
+    if (clusters.length <= 1) {
+      bar.innerHTML = "";
+      return;
+    }
+    const curC = state.activeClusterFilter || "";
+    bar.innerHTML = [
+      `<button type="button" class="cluster-pill ${curC === "" ? "active" : ""}" data-cid="">🌌 Tüm Kümeler</button>`,
+      ...clusters.map(
+        (c) => `
+        <button type="button" class="cluster-pill ${curC === c.cid ? "active" : ""}" data-cid="${esc(c.cid)}"
+          style="${curC === c.cid ? `border-color:${esc(c.color)};background:${hexToRgba(c.color, 0.2)};color:#fff;` : ""}">
+          <span class="cluster-pill-dot" style="background:${esc(c.color)};"></span>
+          <span>${esc(c.label)}</span>
+          <span class="cluster-pill-cnt">${c.count}</span>
+        </button>`
+      ),
+    ].join("");
+
+    bar.querySelectorAll(".cluster-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.dataset.cid || "";
+        selectCluster(curC === cid && cid !== "" ? "" : cid);
+      });
+    });
+  }
+
+  function selectCluster(clusterId) {
+    state.activeClusterFilter = clusterId || "";
+    state.selectedDotId = null;
+    const slice = getFilteredGraphSlice();
+    renderGraphClusterBar(slice.nodes);
+    renderGraphInspector();
+    if (state.activeClusterFilter) {
+      graphEngine.focusCluster(state.activeClusterFilter);
+    } else {
+      graphEngine.fitToView();
+    }
+  }
 
   async function loadGraph(shouldFit = false) {
     const data = await api("/api/graph");
@@ -2630,18 +3254,14 @@
     if (data.graph_sync) {
       renderGraphSyncPill(data.graph_sync);
     }
-    graphEngine.setData(data.nodes || [], data.links || []);
-    if (shouldFit) {
-      graphEngine.fitToView();
-    }
-    renderGraphTagBar(data.tags || []);
-    renderGraphInspector();
+    applyGraphDayFilter(state.graphDayFilter || "all", shouldFit);
   }
 
-  function renderGraphTagBar(tags) {
+  function renderGraphTagBar(tags, visibleCount = null) {
     const bar = $("#graphTagBar");
+    const totalCount = visibleCount !== null ? visibleCount : (state.graphData.nodes || []).length;
     const pills = [
-      `<button class="pill ${state.activeTagFilter === "" ? "active" : ""}" data-tag="">Tüm Kavramlar (${state.graphData.nodes.length})</button>`,
+      `<button class="pill ${state.activeTagFilter === "" ? "active" : ""}" data-tag="">Tüm Kavramlar (${totalCount})</button>`,
       ...tags.slice(0, 12).map(
         (t) =>
           `<button class="pill ${state.activeTagFilter === t.tag ? "active" : ""}" data-tag="${esc(t.tag)}">#${esc(t.tag)} (${t.count})</button>`
@@ -2651,7 +3271,7 @@
     bar.querySelectorAll(".pill").forEach((p) => {
       p.addEventListener("click", () => {
         state.activeTagFilter = p.dataset.tag;
-        renderGraphTagBar(tags);
+        renderGraphTagBar(tags, totalCount);
         renderGraphInspector();
       });
     });
@@ -2667,12 +3287,18 @@
 
   function renderGraphInspector() {
     const panel = $("#graphInspector");
-    const nodes = state.graphData.nodes || [];
-    const links = state.graphData.links || [];
+    const slice = getFilteredGraphSlice();
+    const nodes = slice.nodes || [];
+    const links = slice.links || [];
+    const dayFilterActive = state.graphDayFilter && state.graphDayFilter !== "all";
+    const dayFilterBadge = dayFilterActive
+      ? ` <span class="mini-pill" style="margin-left:4px;color:#7dd3fc;border:1px solid rgba(56,189,248,0.35);">${esc(formatGraphDayFilterLabel(state.graphDayFilter))}</span>`
+      : "";
 
     if (!state.selectedDotId) {
       const visible = nodes
         .filter((n) => {
+          if (state.activeClusterFilter && (n.cluster_id || "general") !== state.activeClusterFilter) return false;
           if (state.activeTagFilter && !(n.tags || []).includes(state.activeTagFilter)) return false;
           if (state.graphSearch) {
             const q = state.graphSearch.toLowerCase();
@@ -2684,21 +3310,47 @@
         .sort((a, b) => (b.total_seconds || 0) - (a.total_seconds || 0));
 
       const totalSecAll = visible.reduce((acc, n) => acc + (n.total_seconds || 0), 0);
+      const activeClusterSample = state.activeClusterFilter
+        ? nodes.find((n) => (n.cluster_id || "general") === state.activeClusterFilter)
+        : null;
+
+      const clusterFocusBanner = activeClusterSample
+        ? `
+          <div class="cluster-focus-card" style="border-color:${hexToRgba(activeClusterSample.cluster_color || "#0a84ff", 0.48)};">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span class="cluster-pill-dot" style="background:${esc(activeClusterSample.cluster_color || "#0a84ff")};width:10px;height:10px;"></span>
+                <strong style="font-size:14px;color:#fff;">${esc(activeClusterSample.cluster_label)}</strong>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost" id="exitClusterFocusBtn">Tüm Kümeler ✕</button>
+            </div>
+            <div class="muted small" style="margin-top:4px;">
+              ${visible.length} kavram · Toplam ${fmtDuration(totalSecAll)} bilgi birikimi
+            </div>
+            <button type="button" class="btn btn-sm btn-primary-outline" id="askClusterAiBtn" style="margin-top:8px;width:100%;">
+              ✨ "${esc(activeClusterSample.cluster_label)}" Kümesini AI'a Sor
+            </button>
+          </div>`
+        : "";
 
       panel.innerHTML = `
+        ${clusterFocusBanner}
         <div class="card-header" style="margin-bottom:4px;">
           <div>
-            <h2>Second Brain (${visible.length} Kavram)</h2>
+            <h2 style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">Second Brain (${visible.length} Kavram)${dayFilterBadge}</h2>
             <p class="muted small">
-              ${totalSecAll > 0 ? `Toplam ${fmtDuration(totalSecAll)} bilgi tüketimi · ` : ""}Tükettikçe otomatik büyür. Detay ve tüketim logları için bir Dot seç.
+              ${totalSecAll > 0 ? `Toplam ${fmtDuration(totalSecAll)} bilgi tüketimi · ` : ""}${dayFilterActive ? "Seçili gün filtresindeki kavramlar." : "Tükettikçe otomatik büyür. Detay ve tüketim logları için bir Dot seç."}
             </p>
           </div>
         </div>
         ${
           visible.length === 0
             ? `<div class="muted small" style="padding:14px 0;line-height:1.6;">
-                 İkinci Beyin arka planda son 14 günün bilgi içerikli tüketimlerini otomatik tarayıp haritalıyor.
-                 Birkaç saniye içinde kavram düğümleri burada belirecek.
+                 ${
+                   dayFilterActive
+                     ? `<strong>${esc(formatGraphDayFilterLabel(state.graphDayFilter))}</strong> için kayıtlı kavram bulunamadı. Başka bir gün seçebilir veya <em>Tüm Günler</em>'e dönebilirsin.`
+                     : "İkinci Beyin arka planda son 14 günün bilgi içerikli tüketimlerini otomatik tarayıp haritalıyor. Birkaç saniye içinde kavram düğümleri burada belirecek."
+                 }
                </div>`
             : visible
                 .map((d) => {
@@ -2730,6 +3382,17 @@
 
       panel.querySelectorAll(".dot-list-item").forEach((el) => {
         el.addEventListener("click", () => selectDot(Number(el.dataset.id), true));
+      });
+      panel.querySelector("#exitClusterFocusBtn")?.addEventListener("click", () => {
+        selectCluster("");
+      });
+      panel.querySelector("#askClusterAiBtn")?.addEventListener("click", () => {
+        const lbl = activeClusterSample?.cluster_label || "bu küme";
+        openChatDrawer({
+          scope: "graph",
+          clusterId: state.activeClusterFilter,
+          prefill: `"${lbl}" kümesinde son günlerde neler öğrenmişim, temel kavramları özetle.`,
+        });
       });
       return;
     }
@@ -3073,6 +3736,125 @@
       .filter(Boolean);
   }
 
+  // ---------- #8: Unified Lucid AI Assistant Drawer ----------
+  let _chatScope = "all";
+
+  function openChatDrawer({ scope = "all", clusterId = "", prefill = "" } = {}) {
+    _chatScope = scope || "all";
+    state.chatClusterId = clusterId || "";
+    const drawer = $("#lucidChatDrawer");
+    if (!drawer) return;
+    drawer.classList.remove("hidden");
+    const sub = $("#chatContextSubtitle");
+    if (sub) {
+      if (state.chatClusterId) {
+        const sample = (state.graphData.nodes || []).find((n) => n.cluster_id === state.chatClusterId);
+        sub.textContent = `Odak bağlamı: ${sample?.cluster_label || state.chatClusterId} kümesi + tüm verilerin`;
+      } else {
+        sub.textContent = "Zaman çizelgen, haftalık içgörülerin ve İkinci Beynin tek yerde";
+      }
+    }
+    const inp = $("#lucidChatInput");
+    if (inp) {
+      if (prefill) {
+        sendChatMessage(prefill);
+      } else {
+        setTimeout(() => inp.focus(), 60);
+      }
+    }
+  }
+
+  function closeChatDrawer() {
+    $("#lucidChatDrawer")?.classList.add("hidden");
+  }
+
+  function formatChatRichText(text) {
+    return esc(text)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\n/g, "<br>");
+  }
+
+  function appendChatBubble(role, text, citedDots = [], modelLabel = "") {
+    const box = $("#chatMessages");
+    if (!box) return null;
+    const div = document.createElement("div");
+    div.className = `chat-msg ${role}`;
+
+    const citedHtml =
+      citedDots && citedDots.length > 0
+        ? `<div class="chat-cited-dots">${citedDots
+            .map(
+              (d) =>
+                `<button type="button" class="chat-dot-pill" data-did="${d.id}" style="border-color:${hexToRgba(d.cluster_color || "#0a84ff", 0.55)};">
+                   <span class="cluster-pill-dot" style="background:${esc(d.cluster_color || "#0a84ff")};"></span>
+                   <span>${esc(d.title)}</span>
+                 </button>`
+            )
+            .join("")}</div>`
+        : "";
+    const metaHtml = modelLabel ? `<div class="chat-model-tag">${esc(modelLabel)}</div>` : "";
+    div.innerHTML = `<div class="chat-bubble">${formatChatRichText(text)}${citedHtml}${metaHtml}</div>`;
+    box.appendChild(div);
+
+    div.querySelectorAll(".chat-dot-pill").forEach((pill) => {
+      pill.addEventListener("click", async () => {
+        const did = Number(pill.dataset.did);
+        if (!did) return;
+        state.graphDayFilter = "all";
+        state.activeClusterFilter = "";
+        if (state.currentView !== "graph") {
+          switchView("graph");
+          await loadGraph(false);
+        } else {
+          applyGraphDayFilter("all", false);
+        }
+        setTimeout(() => selectDot(did, true), 120);
+      });
+    });
+
+    box.scrollTop = box.scrollHeight;
+    return div;
+  }
+
+  async function sendChatMessage(question) {
+    const q = String(question || "").trim();
+    if (!q) return;
+    appendChatBubble("user", q);
+    const sendBtn = $("#lucidChatSendBtn");
+    const inp = $("#lucidChatInput");
+    if (sendBtn) sendBtn.disabled = true;
+    if (inp) inp.disabled = true;
+
+    const thinking = appendChatBubble("assistant", "Verilerin taranıyor ve cevap hazırlanıyor...");
+    try {
+      const res = await api("/api/ai/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          question: q,
+          history: state.chatHistory.slice(-6),
+          scope: _chatScope,
+          cluster_id: state.chatClusterId || "",
+        }),
+      });
+      thinking?.remove();
+      const ans = res.answer || "Cevap alınamadı.";
+      appendChatBubble("assistant", ans, res.cited_dots || [], res.model || "");
+      state.chatHistory.push({ role: "user", content: q });
+      state.chatHistory.push({ role: "assistant", content: ans });
+      if (state.chatHistory.length > 16) state.chatHistory = state.chatHistory.slice(-16);
+    } catch (err) {
+      thinking?.remove();
+      appendChatBubble("assistant", `⚠ Hata: ${err.message}`);
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+      if (inp) {
+        inp.disabled = false;
+        inp.focus();
+      }
+    }
+  }
+
   // ---------- Wire Events ----------
   function bindEvents() {
     $$(".nav-tab").forEach((btn) => {
@@ -3276,10 +4058,40 @@
       }
     });
 
-    // Graph search, fit-to-view & quiet automatic background sync trigger
+    // Graph search, day filter, fit-to-view & quiet automatic background sync trigger
     $("#graphSearchInput")?.addEventListener("input", (e) => {
       state.graphSearch = e.target.value.trim();
       renderGraphInspector();
+    });
+    $$("#graphDayPresets .pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyGraphDayFilter(btn.dataset.gday || "all", true);
+      });
+    });
+    $("#graphDaySelect")?.addEventListener("change", (e) => {
+      applyGraphDayFilter(e.target.value || "all", true);
+    });
+    $("#graphPrevDayBtn")?.addEventListener("click", () => {
+      const days = state.graphAvailableDays || [];
+      if (days.length === 0) return;
+      const cur = state.graphDayFilter || "all";
+      if (!cur.startsWith("day:")) {
+        applyGraphDayFilter(`day:${days[0]}`, true);
+        return;
+      }
+      const idx = days.indexOf(cur.slice(4));
+      if (idx >= 0 && idx + 1 < days.length) {
+        applyGraphDayFilter(`day:${days[idx + 1]}`, true);
+      }
+    });
+    $("#graphNextDayBtn")?.addEventListener("click", () => {
+      const days = state.graphAvailableDays || [];
+      const cur = state.graphDayFilter || "all";
+      if (!cur.startsWith("day:")) return;
+      const idx = days.indexOf(cur.slice(4));
+      if (idx > 0) {
+        applyGraphDayFilter(`day:${days[idx - 1]}`, true);
+      }
     });
     $("#resetGraphBtn")?.addEventListener("click", () => graphEngine.fitToView());
     $("#toggleGraphPhysicsBtn")?.addEventListener("click", () => {
@@ -3435,7 +4247,25 @@
       }
     });
 
-    // Odak Kalkanı (Focus Shield) controls
+    // Odak Kalkanı (Focus Shield) & Parking Lot controls
+    $("#addParkingForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const inp = $("#newParkingInput");
+      const text = (inp?.value || "").trim();
+      if (!text) return;
+      try {
+        await api("/api/parking-lot", {
+          method: "POST",
+          body: JSON.stringify({ day: state.selectedDay, text }),
+        });
+        inp.value = "";
+        showToast("📌 Sonraya park edildi — şimdi odaklanmaya devam!");
+        await loadPlan(state.selectedDay);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     $("#shieldEnabledToggle")?.addEventListener("change", async (e) => {
       const enabled = Boolean(e.target.checked);
       try {
@@ -3446,6 +4276,21 @@
         state.shieldData = res.shield;
         renderShieldCard(res.shield);
         showToast(enabled ? "🛡️ Odak Kalkanı açıldı" : "Odak Kalkanı duraklatıldı");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#shieldSmartYtToggle")?.addEventListener("change", async (e) => {
+      const smart_yt_study = Boolean(e.target.checked);
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ smart_yt_study }),
+        });
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(smart_yt_study ? "🎓 YouTube ders videoları otomatik serbest" : "YouTube tamamen engelli");
       } catch (err) {
         showToast(err.message);
       }
@@ -3504,6 +4349,124 @@
       } catch (err) {
         showToast(err.message);
       }
+    });
+
+    // #11: Mac Desktop App Blocker controls
+    $("#shieldAppBlockerToggle")?.addEventListener("change", async (e) => {
+      const app_blocker_enabled = Boolean(e.target.checked);
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ app_blocker_enabled }),
+        });
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(app_blocker_enabled ? "💻 Mac Uygulama Kalkanı açıldı" : "Mac Uygulama Kalkanı kapatıldı");
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#addShieldAppForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const inp = $("#newShieldAppInput");
+      const name = (inp?.value || "").trim();
+      if (!name) return;
+      const next = Array.from(new Set([...(state.shieldData?.blocked_apps || []), name]));
+      try {
+        const res = await api("/api/shield", {
+          method: "PUT",
+          body: JSON.stringify({ blocked_apps: next }),
+        });
+        inp.value = "";
+        state.shieldData = res.shield;
+        renderShieldCard(res.shield);
+        showToast(`💻 ${name} uygulama kalkanına eklendi`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    $("#loadRunningAppsBtn")?.addEventListener("click", async () => {
+      const btn = $("#loadRunningAppsBtn");
+      const box = $("#shieldRunningAppSuggestions");
+      if (!box) return;
+      btn.disabled = true;
+      btn.textContent = "Taranıyor...";
+      try {
+        const res = await api("/api/shield/running-apps");
+        const blockedLow = new Set((state.shieldData?.blocked_apps || []).map((a) => a.toLowerCase()));
+        const avail = (res.apps || []).filter((a) => !blockedLow.has(a.toLowerCase()));
+        if (avail.length === 0) {
+          box.innerHTML = `<span class="muted small">Eklenebilecek yeni açık uygulama bulunamadı.</span>`;
+        } else {
+          box.innerHTML = avail
+            .map(
+              (a) =>
+                `<button type="button" class="pill running-app-pick" data-app="${esc(a)}">+ ${esc(a)}</button>`
+            )
+            .join("");
+          box.querySelectorAll(".running-app-pick").forEach((pick) => {
+            pick.addEventListener("click", async () => {
+              const appName = pick.dataset.app;
+              const next = Array.from(new Set([...(state.shieldData?.blocked_apps || []), appName]));
+              const upd = await api("/api/shield", {
+                method: "PUT",
+                body: JSON.stringify({ blocked_apps: next }),
+              });
+              state.shieldData = upd.shield;
+              renderShieldCard(upd.shield);
+              pick.remove();
+              showToast(`💻 ${appName} uygulama kalkanına eklendi`);
+            });
+          });
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 Açık Uygulamaları Göster";
+      }
+    });
+
+    // #8: Unified Lucid AI Chatbot Drawer (Second Brain + Insights + Timeline)
+    $("#openChatBtn")?.addEventListener("click", () => {
+      openChatDrawer({ scope: state.currentView === "graph" ? "graph" : "all", clusterId: state.activeClusterFilter || "" });
+    });
+    $("#askTrendsAiBtn")?.addEventListener("click", () => {
+      openChatDrawer({
+        scope: "timeline",
+        clusterId: "",
+        prefill: "Bu haftaki odak trendlerimi ve en çok nerede zaman kaybettiğimi analiz edip 2 somut öneri ver.",
+      });
+    });
+    $("#askBrainBtn")?.addEventListener("click", () => {
+      openChatDrawer({ scope: "graph", clusterId: state.activeClusterFilter || "" });
+    });
+    $("#closeChatBtn")?.addEventListener("click", closeChatDrawer);
+    $("#clearChatBtn")?.addEventListener("click", () => {
+      state.chatHistory = [];
+      const box = $("#chatMessages");
+      if (box) {
+        box.innerHTML = `
+          <div class="chat-msg assistant">
+            <div class="chat-bubble">Sohbet temizlendi. Zaman çizelgen, haftalık içgörülerin veya İkinci Beynin hakkında istediğin soruyu sorabilirsin!</div>
+          </div>`;
+      }
+    });
+    $$("#chatSuggestions .chat-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const q = chip.dataset.q || "";
+        if (q) sendChatMessage(q);
+      });
+    });
+    $("#lucidChatForm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("#lucidChatInput");
+      const q = (inp?.value || "").trim();
+      if (!q) return;
+      inp.value = "";
+      sendChatMessage(q);
     });
 
     // Settings save

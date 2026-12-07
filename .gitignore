@@ -12,3 +12,5 @@ __pycache__/
 # macOS & env
 .DS_Store
 .env
+Lucid.app/
+mac-app/.build/
